@@ -218,6 +218,22 @@ describe('calculateVoiceAudio', () => {
 		expect(run(input).gain).toBe(1);
 	});
 
+	it('keeps Submerged camera sound with the listener on the selected feed', () => {
+		const state = makeState({ map: MapType.SUBMERGED, currentCamera: CameraLocation.SubmergedUpperLobby });
+		const me = makePlayer({ isLocal: true, x: -3.0261, y: -34.8552 });
+		const other = makePlayer({ x: 6.9288, y: 9.4912 });
+		const activeLobbySettings = makeLobbySettings({ hearThroughCameras: true });
+		const input = { state, me, other, activeLobbySettings, maxDistance: 60 };
+		expect(run(input).gain).toBe(0.8);
+		me.isLocal = false;
+		expect(run(input).gain).toBe(0);
+		me.isLocal = true;
+		state.currentCamera = CameraLocation.SubmergedLowerLobby;
+		expect(run(input).gain).toBe(0);
+		state.currentCamera = CameraLocation.Skeld;
+		expect(run(input).gain).toBe(0);
+	});
+
 	it('rejects invalid coordinates, missing cameras and a different player’s camera', () => {
 		const state = makeState({ map: MapType.FUNGLE, currentCamera: CameraLocation.East });
 		const me = makePlayer({ isLocal: true });
