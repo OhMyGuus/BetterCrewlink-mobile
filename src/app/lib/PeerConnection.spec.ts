@@ -1,4 +1,4 @@
-import PeerConnection from './PeerConnection';
+import PeerConnection, { SignalData } from './PeerConnection';
 
 /**
  * A synthetic MediaStream that doesn't need microphone/camera permissions - safe to create
@@ -10,6 +10,29 @@ function createSilentStream(): MediaStream {
 }
 
 describe('PeerConnection', () => {
+	it('ignores a repeated answer after the handshake has reached the stable state', async () => {
+		const stream = new MediaStream();
+		const caller = new PeerConnection({ initiator: true, stream, config: {} });
+		const receiver = new PeerConnection({ initiator: false, stream, config: {} });
+		const error = jasmine.createSpy('error');
+		caller.on('error', error);
+		try {
+			const offer = new Promise<SignalData>((resolve) => caller.on('signal', resolve));
+			const answer = new Promise<SignalData>((resolve) => receiver.on('signal', resolve));
+			await receiver.signal(await offer);
+			const response = await answer;
+			expect(response.type).toBe('answer');
+			await caller.signal(response);
+			expect(caller['pc'].signalingState).toBe('stable');
+			await caller.signal(response);
+			expect(error).not.toHaveBeenCalled();
+			expect(caller['pc'].signalingState).toBe('stable');
+		} finally {
+			caller.destroy();
+			receiver.destroy();
+		}
+	});
+
 	it('the initiator creates a data channel and emits an offer', (done) => {
 		const initiator = new PeerConnection({ initiator: true, stream: createSilentStream(), config: {} });
 		initiator.on('signal', (data) => {
