@@ -2,7 +2,7 @@
 // load-bearing storage-migration logic and have no public seam.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { SettingsService } from './settings.service';
-import { PlayerSettingsMap } from './smallInterfaces';
+import { PlayerSettingsMap, VoiceServerOption } from './smallInterfaces';
 
 function makeStorage(initialValue?: unknown) {
 	return {
@@ -16,6 +16,58 @@ function makeStorage(initialValue?: unknown) {
 const platform = { is: () => false } as any;
 
 describe('SettingsService', () => {
+	describe('voice server links', () => {
+		const query = '?server=https%3A%2F%2FVoice.example%3A8443%2F';
+
+		it('asks about the exact origin and changes only the voice server after confirmation', async () => {
+			const storage = makeStorage({ gamecode: 'SAFE' });
+			const service = new SettingsService(storage as any, platform);
+			await service.load();
+			const confirm = spyOn(window, 'confirm').and.returnValue(true);
+			service.confirmServerLink(query + '&code=EVIL');
+			expect(confirm).toHaveBeenCalledWith(jasmine.stringMatching(/https:\/\/voice\.example:8443/));
+			expect(service.get().voiceServerOption).toBe(VoiceServerOption.CUSTOM);
+			expect(service.getVoiceServer()).toBe('https://voice.example:8443');
+			expect(service.get().gamecode).toBe('SAFE');
+			service.confirmServerLink(query);
+			expect(confirm).toHaveBeenCalledTimes(1);
+			await Promise.resolve();
+			expect(storage.set).toHaveBeenCalledTimes(1);
+		});
+
+		it('preserves the stored server when the user declines', async () => {
+			const storage = makeStorage({ voiceServerOption: VoiceServerOption.CUSTOM, customVoiceServer: 'https://old.example' });
+			const service = new SettingsService(storage as any, platform);
+			await service.load();
+			const confirm = spyOn(window, 'confirm').and.returnValue(false);
+			service.confirmServerLink(query);
+			expect(confirm).toHaveBeenCalledTimes(1);
+			expect(service.getVoiceServer()).toBe('https://old.example');
+			await Promise.resolve();
+			expect(storage.set).not.toHaveBeenCalled();
+		});
+
+		it('ignores ambiguous, redirected or malformed destinations without prompting', () => {
+			const service = new SettingsService(makeStorage() as any, platform);
+			const confirm = spyOn(window, 'confirm');
+			for (const url of [
+				'http://voice.example',
+				'https://voice.example@other.example',
+				'https://voice.example/path',
+				'https://voice.example:0',
+				'https://voice.example:99999',
+				'https://voice.example?query=1',
+				'https://discord.gg',
+				'https://crewl.ink',
+			]) {
+				service.confirmServerLink('?server=' + encodeURIComponent(url));
+			}
+			service.confirmServerLink(query + '&server=https://other.example');
+			expect(confirm).not.toHaveBeenCalled();
+			expect(service.get().voiceServerOption).toBe(VoiceServerOption.BETTERCREWLINK);
+		});
+	});
+
 	describe('player settings serialization', () => {
 		it('serializes the player-settings map as an array of entries', () => {
 			const service = new SettingsService(makeStorage() as any, platform);
@@ -62,7 +114,7 @@ describe('SettingsService', () => {
 
 		it('keeps working on in-memory defaults when storage initialization fails', async () => {
 			const storage = makeStorage();
-			storage.create.and.returnValue(Promise.reject(new Error('no driver')));
+			storage.create.and.rejectWith(new Error('no driver'));
 			const service = new SettingsService(storage as any, platform);
 			await service.load();
 
@@ -72,7 +124,7 @@ describe('SettingsService', () => {
 
 		it('keeps working on defaults when the stored value cannot be read', async () => {
 			const storage = makeStorage();
-			storage.get.and.returnValue(Promise.reject(new Error('corrupt')));
+			storage.get.and.rejectWith(new Error('corrupt'));
 			const service = new SettingsService(storage as any, platform);
 			await service.load();
 

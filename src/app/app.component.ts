@@ -40,8 +40,9 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
 	constructor(private settingsService: SettingsService) {}
 
 	async ngOnInit() {
-		console.log('AppComponent initialized');
+		const query = window.location.search;
 		await this.settingsService.load();
+		this.settingsService.confirmServerLink(query);
 	}
 
 	ngAfterViewInit() {

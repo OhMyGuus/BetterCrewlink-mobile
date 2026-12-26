@@ -9,7 +9,12 @@
 					<ion-label>Voice server</ion-label>
 				</ion-col>
 				<ion-col size="7" class="settingInputCol">
-					<ion-select text-wrap [(ngModel)]="getSettings().voiceServerOption" (ionChange)="onSettingsChange()">
+					<ion-select
+						text-wrap
+						[(ngModel)]="getSettings().voiceServerOption"
+						(ngModelChange)="browser.close()"
+						(ionChange)="onSettingsChange()"
+					>
 						<ion-select-option [value]="1">Better-Crewlink</ion-select-option>
 						<ion-select-option [value]="2">Custom server</ion-select-option>
 					</ion-select>
@@ -23,6 +28,7 @@
 					<ion-col size="7">
 						<ion-input
 							[(ngModel)]="getSettings().customVoiceServer"
+							(ngModelChange)="browser.close()"
 							(ionChange)="onSettingsChange()"
 							placeholder="Voice server URL"
 						></ion-input>
@@ -50,12 +56,55 @@
 						style="text-transform: uppercase"
 						pattern="^[A-Za-z]{4}$|^[A-Za-z]{6}$"
 						[(ngModel)]="getSettings().gamecode"
+						(ngModelChange)="browser.close()"
 						(ionChange)="onSettingsChange()"
 						placeholder="'ABCDEF'"
 						maxlength="6"
 					></ion-input>
 				</ion-col>
 			</ion-item>
+			<ion-item color="secondary">
+				@if (browser.state() === 'closed') {
+					<ion-button [disabled]="!settings.loaded" (click)="browser.open()">Browse public lobbies</ion-button>
+				} @else {
+					<ion-button (click)="browser.close()">Close list</ion-button>
+					@if (browser.state() === 'unavailable') {
+						<ion-button (click)="browser.open()">Retry</ion-button>
+					}
+				}
+			</ion-item>
+			@if (browser.state() !== 'closed') {
+				<ion-item color="secondary" aria-live="polite">
+					<ion-label class="ion-text-wrap">
+						@switch (browser.state()) {
+							@case ('loading') { Loading public lobbies… }
+							@case ('unavailable') { Lobby list unavailable on this voice server. }
+							@case ('ready') {
+								@if (browser.pending() !== undefined) {
+									Checking mobile access…
+								} @else if (browser.selectionFailed()) {
+									Could not get the lobby code. Choose another lobby or retry.
+								} @else if (!browser.lobbies().length) {
+									No open lobbies with mobile access.
+								} @else {
+									Select a lobby to fill in its code, then join in Among Us and press Connect.
+								}
+							}
+						}
+					</ion-label>
+				</ion-item>
+				@for (lobby of browser.lobbies(); track lobby.id) {
+					<ion-item>
+						<ion-label class="ion-text-wrap">
+							<h3>{{ lobby.title || lobby.host || 'Public lobby' }}</h3>
+							<p>{{ lobby.host }} {{ lobby.language }} · {{ lobby.current_players }}/{{ lobby.max_players || '?' }}</p>
+						</ion-label>
+						<ion-button slot="end" [disabled]="browser.pending() !== undefined" (click)="browser.select(lobby.id)">
+							Use code
+						</ion-button>
+					</ion-item>
+				}
+			}
 			@if (getSettings().isMobile) {
 				<ion-item>
 					<ion-col size="5" class="settingLabelCol">

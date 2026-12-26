@@ -3,6 +3,7 @@ import { VoiceServerOption, PlayerSettingsMap, PlayerSetting } from './smallInte
 import { ISettings } from '../common/ISettings';
 import { Platform } from '@ionic/angular';
 import { Storage } from '@ionic/storage';
+import { linkedServer } from './server-link';
 
 const DEFAULTSETTINGS: Omit<ISettings, 'playerSettings'> = {
 	gamecode: '',
@@ -89,15 +90,26 @@ export class SettingsService {
 		this.save();
 	}
 
+	confirmServerLink(query: string) {
+		const server = linkedServer(query);
+		if (!server || server === this.getVoiceServer() || server !== this.customServer(server)) return;
+		if (!window.confirm('Switch voice server to ' + server + '? Only accept servers you trust.')) return;
+		this.settings.customVoiceServer = server;
+		this.settings.voiceServerOption = VoiceServerOption.CUSTOM;
+		void this.save();
+	}
+
+	private customServer(url: string) {
+		return !this.IsMobile && url.includes('//crewl.ink') ? 'https://ubuntu1.guus.info' : url;
+	}
+
 	getVoiceServer() {
 		switch (this.settings.voiceServerOption) {
 			case VoiceServerOption.ORIGINALCREWLINK:
 			case VoiceServerOption.BETTERCREWLINK:
 				return 'https://bettercrewl.ink';
 			case VoiceServerOption.CUSTOM:
-				return !this.IsMobile && this.settings.customVoiceServer.includes('//crewl.ink')
-					? 'https://ubuntu1.guus.info'
-					: this.settings.customVoiceServer;
+				return this.customServer(this.settings.customVoiceServer);
 		}
 	}
 
