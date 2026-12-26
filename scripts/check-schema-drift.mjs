@@ -4,23 +4,19 @@
 // future desktop change to ILobbySettings/AmongUsState/Player/the map data/the ICE
 // or lobby-setting defaults doesn't silently drift out of sync with mobile.
 //
-// Requires a local checkout of the desktop repo (sibling `../bettercrewlink` by
-// default, or $BCL_DESKTOP_REPO). When it isn't available - e.g. a CI job that only
-// checks out this repo - the check is skipped (exit 0) rather than failed, since it
-// can't do its job without the thing it's comparing against.
-//
-// Usage: node scripts/check-schema-drift.mjs
-// Env:   BCL_DESKTOP_REPO=/path/to/bettercrewlink  BCL_DESKTOP_TAG=v3.2.1
+// BCL_DESKTOP_REPO selects a checkout, BCL_DESKTOP_TAG optionally pins a revision.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import JSON5 from 'json5';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MOBILE_ROOT = resolve(__dirname, '..');
-const DESKTOP_REPO = process.env.BCL_DESKTOP_REPO ?? resolve(MOBILE_ROOT, '../bettercrewlink');
-const DESKTOP_TAG = process.env.BCL_DESKTOP_TAG ?? 'v3.2.1';
+const sibling = existsSync(resolve(MOBILE_ROOT, '../BCL/.git')) ? '../BCL' : '../bettercrewlink';
+const DESKTOP_REPO = process.env.BCL_DESKTOP_REPO ?? resolve(MOBILE_ROOT, sibling);
+const DESKTOP_TAG = process.env.BCL_DESKTOP_TAG ?? 'WORKTREE';
 
 if (!existsSync(resolve(DESKTOP_REPO, '.git'))) {
 	console.log(
@@ -30,6 +26,7 @@ if (!existsSync(resolve(DESKTOP_REPO, '.git'))) {
 }
 
 function desktopFile(path) {
+	if (DESKTOP_TAG === 'WORKTREE') return readFileSync(resolve(DESKTOP_REPO, path), 'utf8');
 	return execFileSync('git', ['-C', DESKTOP_REPO, 'show', `${DESKTOP_TAG}:${path}`], { encoding: 'utf8' });
 }
 
@@ -78,8 +75,14 @@ function enumMembers(blockText) {
 
 /** Parses the body of an object literal (as extracted by extractBlock) into a JS value. */
 function parseObjectLiteral(blockText) {
-	// eslint-disable-next-line no-new-func -- trusted local input (our own repo + a pinned desktop tag), not user data
-	return new Function(`"use strict"; return ({${blockText}});`)();
+	return JSON5.parse(`{${blockText}}`);
+}
+
+function lobbyDefaults(source, read, rulesPath) {
+	const defaults = extractBlock(source, /export const defaultLobbySettings/);
+	return defaults.replace(/\.\.\.defaultVoiceRules\s*,/, () =>
+		extractBlock(read(rulesPath), /export const defaultVoiceRules/)
+	);
 }
 
 function canonicalize(value) {
@@ -188,8 +191,8 @@ function checkObjectDeepEqual(label, desktopBlockText, mobileBlockText) {
 	const mobileSrc = mobileFile('src/app/voice/types.ts');
 	checkObjectDeepEqual(
 		'defaultLobbySettings',
-		extractBlock(desktopSrc, /export const defaultLobbySettings/),
-		extractBlock(mobileSrc, /export const defaultLobbySettings/)
+		lobbyDefaults(desktopSrc, desktopFile, 'src/common/voiceRules.ts'),
+		lobbyDefaults(mobileSrc, mobileFile, 'src/app/common/voiceRules.ts')
 	);
 	checkObjectDeepEqual(
 		'DEFAULT_ICE_CONFIG',
@@ -203,8 +206,8 @@ function checkObjectDeepEqual(label, desktopBlockText, mobileBlockText) {
 	);
 	checkFieldsExact(
 		'ClientPeerConfig',
-		fieldNames(extractBlock(desktopSrc, /export interface ClientPeerConfig/)),
-		fieldNames(extractBlock(mobileSrc, /export interface ClientPeerConfig/))
+		fieldNames(extractBlock(desktopFile('src/common/protocol/events.ts'), /interface PeerConfig/)),
+		fieldNames(extractBlock(mobileFile('src/app/common/protocol/events.ts'), /interface PeerConfig/))
 	);
 }
 

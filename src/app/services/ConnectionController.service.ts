@@ -1,10 +1,13 @@
 import { EventEmitter as EventEmitterO } from 'events';
 import { io, Socket } from 'socket.io-client';
-import { AmongUsState, MobileData, numberStringMap, Player } from '../common/AmongUsState';
+import { AmongUsState, numberStringMap, Player } from '../common/AmongUsState';
+import type { ClientEvents, ServerEvents, IncomingSignal } from '../common/protocol/events';
+import { record, acceptsSignal, isPeerSignal } from '../common/protocol/peerSignal';
+import { readHostFrame } from '../voice/readHostFrame';
 import { ILobbySettings } from '../common/ISettings';
 import { Client, SocketClientMap } from './smallInterfaces';
 import { DEFAULT_ICE_CONFIG, DEFAULT_ICE_CONFIG_TURN, ClientPeerConfig, defaultLobbySettings } from '../voice/types';
-import PeerConnection, { SignalData } from '../lib/PeerConnection';
+import PeerConnection from '../lib/PeerConnection';
 import { validateClientPeerConfig } from '../lib/validateClientPeerConfig';
 import { Injectable } from '@angular/core';
 import AudioController from './AudioController.service';
@@ -12,14 +15,14 @@ import { SettingsService } from './settings.service';
 import { GameInfo } from '../common/GameInfo';
 import { environment } from '../../environments/environment';
 
-// Ported from bettercrewlink (desktop) v3.2.1 src/renderer/voice/ConnectionController.ts.
+type VoiceSocket = Socket<ServerEvents, ClientEvents>;
 const ICE_DISCONNECT_TIMEOUT_MS = 12000;
-const PEER_CONNECT_TIMEOUT_MS = 30000;
 const PEER_RETRY_DELAY_MS = 1000;
 const MAX_PEER_RETRY_DELAY_MS = 15000;
 
-function isRelayUrl(urls: RTCIceServer['urls']): boolean {
-	return ([] as string[]).concat(urls).some((url) => url.startsWith('turn:') || url.startsWith('turns:'));
+function isRelay(server: RTCIceServer): boolean {
+	const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+	return urls.some((url) => /^turns?:/i.test(url));
 }
 
 export enum ConnectionState {
@@ -59,7 +62,7 @@ export declare interface IConnectionController {
 	providedIn: 'root',
 })
 export class ConnectionController implements IConnectionController {
-	socketIOClient: Socket;
+	socketIOClient: VoiceSocket;
 	public currentGameState: AmongUsState;
 	public oldGameState: AmongUsState;
 
@@ -68,9 +71,9 @@ export class ConnectionController implements IConnectionController {
 	private peerConnectionIds = new Map<string, string>();
 	private peerOffers = new Map<string, string>();
 	private iceDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private peerConnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private peerRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private peerRetryAttempts = new Map<string, number>();
+	private relayPacketTimeMs?: ClientPeerConfig['relayPacketTimeMs'];
 	private iceConfig: RTCConfiguration = DEFAULT_ICE_CONFIG;
 
 	amongusUsername: string;
@@ -134,9 +137,8 @@ export class ConnectionController implements IConnectionController {
 		return map;
 	}
 
-	getPlayer(clientId: number): Player {
-		// cache clientid & socketid
-		return this.currentGameState.players.find((o) => o.clientId === clientId);
+	getPlayer(clientId: number): Player | undefined {
+		return this.currentGameState?.players.find((o) => o.clientId === clientId);
 	}
 
 	connect(voiceserver: string, gamecode: string, username: string, deviceID: string, natFix: boolean) {
@@ -161,6 +163,7 @@ export class ConnectionController implements IConnectionController {
 	}
 
 	disconnect(disconnectAudio: boolean) {
+		if (disconnectAudio) this.audioController.disconnect();
 		if (this.connectionState === ConnectionState.disconnected) {
 			return;
 		}
@@ -171,9 +174,6 @@ export class ConnectionController implements IConnectionController {
 		this.socketIOClient?.disconnect();
 		this.destroyAllPeers();
 		this.clients = {};
-		if (disconnectAudio) {
-			this.audioController.disconnect();
-		}
 	}
 
 	private clearPeerTimer(timers: Map<string, ReturnType<typeof setTimeout>>, socketId: string): void {
@@ -184,7 +184,6 @@ export class ConnectionController implements IConnectionController {
 
 	private destroyPeer(socketId: string): void {
 		this.clearPeerTimer(this.iceDisconnectTimers, socketId);
-		this.clearPeerTimer(this.peerConnectTimers, socketId);
 		this.clearPeerTimer(this.peerRetryTimers, socketId);
 		this.peerConnectionIds.delete(socketId);
 		this.peerOffers.delete(socketId);
@@ -212,11 +211,11 @@ export class ConnectionController implements IConnectionController {
 	private canReconnectPeer(socketId: string): boolean {
 		return Boolean(
 			this.connectionState !== ConnectionState.disconnected &&
-				this.audioController.stream &&
-				this.socketIOClient?.connected &&
-				this.socketIOClient.id !== socketId &&
-				this.gamecode &&
-				this.clients[socketId]
+			this.audioController.stream &&
+			this.socketIOClient?.connected &&
+			this.socketIOClient.id !== socketId &&
+			this.gamecode &&
+			this.clients[socketId]
 		);
 	}
 
@@ -265,7 +264,7 @@ export class ConnectionController implements IConnectionController {
 		}
 	}
 
-	/** Starts listening for peer joins and announces us to the real lobby room, once the local player is known. */
+	/** Joins the voice room once the local player is known. */
 	public joinGameRoom(
 		playerId: number,
 		clientId: number,
@@ -274,10 +273,8 @@ export class ConnectionController implements IConnectionController {
 		playerIdentifier = ''
 	): void {
 		this.joinPending = true;
-		this.startAudio().then(() => {
-			this.socketIOClient.emit('join', this.gamecode, playerId, clientId, this.amongusUsername);
-			this.emitId(playerId, clientId, friendCode, playerUid, playerIdentifier);
-		});
+		this.socketIOClient.emit('join', this.gamecode, playerId, clientId, this.amongusUsername);
+		this.emitId(playerId, clientId, friendCode, playerUid, playerIdentifier);
 	}
 
 	/**
@@ -288,6 +285,34 @@ export class ConnectionController implements IConnectionController {
 	 */
 	public emitId(playerId: number, clientId: number, friendCode = '', playerUid = '', playerIdentifier = ''): void {
 		this.socketIOClient?.emit('id', playerId, clientId, friendCode, playerUid, playerIdentifier);
+	}
+
+	private applyPeerConfig(config: ClientPeerConfig): void {
+		const valid = validateClientPeerConfig(config);
+		const relays = valid ? config.iceServers.filter(isRelay) : [];
+		const missingCredentials = relays.some((server) => !server.username?.trim() || !server.credential);
+		if (config?.forceRelayOnly && (!relays.length || missingCredentials)) {
+			this.disconnect(true);
+			this.error = 'The voice server supplied no usable TURN configuration.';
+			this.connectionState = ConnectionState.error;
+			this.updateViews();
+			return;
+		}
+		if (!valid || missingCredentials) {
+			console.warn('Ignoring malformed peer configuration.', validateClientPeerConfig.errors);
+			return;
+		}
+		this.relayPacketTimeMs = config.forceRelayOnly ? config.relayPacketTimeMs : undefined;
+		this.iceConfig = {
+			iceTransportPolicy: config.forceRelayOnly ? 'relay' : 'all',
+			iceServers: config.iceServers,
+		};
+	}
+
+	private peerConfig(): RTCConfiguration {
+		if (!this.natFix || this.iceConfig.iceTransportPolicy === 'relay') return this.iceConfig;
+		if (!this.iceConfig.iceServers?.some(isRelay)) return DEFAULT_ICE_CONFIG_TURN;
+		return { ...this.iceConfig, iceTransportPolicy: 'relay' };
 	}
 
 	private createPeerConnection(
@@ -306,22 +331,18 @@ export class ConnectionController implements IConnectionController {
 		}
 		this.setClients({ ...clients, [socketId]: client });
 
-		const config = this.natFix ? DEFAULT_ICE_CONFIG_TURN : this.iceConfig;
 		const connection = new PeerConnection({
+			relayPacketTimeMs: this.relayPacketTimeMs,
+			retrying: this.peerRetryAttempts.has(socketId),
 			stream: this.audioController.stream,
 			initiator,
-			config,
+			config: this.peerConfig(),
 		});
 		this.peers.set(socketId, connection);
 		if (connectionId !== undefined) this.peerConnectionIds.set(socketId, connectionId);
-		this.peerConnectTimers.set(
-			socketId,
-			setTimeout(() => this.retryPeer(socketId, connection, 'connection timed out'), PEER_CONNECT_TIMEOUT_MS)
-		);
 
 		connection.on('connect', () => {
 			if (this.peers.get(socketId) !== connection) return;
-			this.clearPeerTimer(this.peerConnectTimers, socketId);
 			this.clearPeerTimer(this.iceDisconnectTimers, socketId);
 			this.peerRetryAttempts.delete(socketId);
 		});
@@ -373,7 +394,7 @@ export class ConnectionController implements IConnectionController {
 		return connection;
 	}
 
-	private async startAudio() {
+	private listenForPeers(): void {
 		this.socketIOClient.on('join', (socketId: string, client: Client) => {
 			console.log('[client.join]', { socketId, client });
 			this.setClients({ ...this.clients, [socketId]: client });
@@ -391,29 +412,36 @@ export class ConnectionController implements IConnectionController {
 			transports: ['websocket'],
 		});
 
-		this.socketIOClient.on('error', (error: string) => {
+		this.socketIOClient.on('error', (error) => {
 			console.log('[client.error', error);
 		});
-		this.socketIOClient.on('connect', () => {
-			console.log('[client.connect]');
-			if (this.connectionState !== ConnectionState.disconnected) {
-				this.updateConnectingStage(ConnectingStage.connectingToVoiceServer);
-				this.connectionState = ConnectionState.connecting; // resetting it to connecting since connection to voice server got reset;
-				this.audioController.startAudio().then(() => {
-					// The username lets the server work out which player we are before it relays any
-					// game state to us (older servers ignore the extra argument).
-					this.socketIOClient.emit(
-						'join',
-						this.gamecode + '_mobile',
-						Number(Date.now()),
-						Number(Date.now()),
-						this.amongusUsername
-					);
-					this.sendGameInfo(this.buildGameInfo());
-				});
-			}
-		});
 		const socket = this.socketIOClient;
+		this.listenForPeers();
+		socket.on('connect', async () => {
+			if (this.socketIOClient !== socket || this.connectionState === ConnectionState.disconnected) return;
+			const id = socket.id;
+			const isCurrent = () =>
+				this.socketIOClient === socket &&
+				socket.connected &&
+				socket.id === id &&
+				this.connectionState === ConnectionState.connecting;
+			this.connectionState = ConnectionState.connecting;
+			this.updateConnectingStage(ConnectingStage.connectingToVoiceServer);
+			try {
+				await this.audioController.startAudio();
+			} catch (error) {
+				if (!isCurrent()) return;
+				this.disconnect(true);
+				this.error = error instanceof Error ? error.message : 'Microphone unavailable';
+				this.connectionState = ConnectionState.error;
+				this.updateViews();
+				return;
+			}
+			if (!isCurrent() || !this.audioController.stream) return;
+			const temporaryId = Date.now();
+			socket.emit('join', this.gamecode + '_mobile', temporaryId, temporaryId, this.amongusUsername);
+			this.sendGameInfo(this.buildGameInfo());
+		});
 		socket.on('disconnect', (reason: string) => {
 			console.log('[client.disconnect]', reason);
 			if (this.socketIOClient !== socket) return;
@@ -440,26 +468,10 @@ export class ConnectionController implements IConnectionController {
 			this.setClients({});
 		});
 
-		this.socketIOClient.on('clientPeerConfig', (clientPeerConfig: ClientPeerConfig) => {
-			if (!validateClientPeerConfig(clientPeerConfig)) {
-				const errorsFormatted = (validateClientPeerConfig.errors ?? [])
-					.map((error) => error.instancePath + ' ' + error.message)
-					.join('\n');
-				console.warn(
-					`Server sent a malformed peer config. Default config will be used. See errors below:\n${errorsFormatted}`
-				);
-				return;
-			}
-
-			if (clientPeerConfig.forceRelayOnly && !clientPeerConfig.iceServers.some((server) => isRelayUrl(server.urls))) {
-				console.warn('Server has forced relay mode enabled but provides no relay servers. Default config will be used.');
-				return;
-			}
-
-			this.iceConfig = {
-				iceTransportPolicy: clientPeerConfig.forceRelayOnly ? 'relay' : 'all',
-				iceServers: clientPeerConfig.iceServers,
-			};
+		this.relayPacketTimeMs = undefined;
+		this.iceConfig = DEFAULT_ICE_CONFIG;
+		socket.on('clientPeerConfig', (config: ClientPeerConfig) => {
+			if (this.socketIOClient === socket && socket.connected) this.applyPeerConfig(config);
 		});
 
 		this.socketIOClient.on('setClient', (socketId: string, client: Client) => {
@@ -481,69 +493,53 @@ export class ConnectionController implements IConnectionController {
 			this.events.emit('player_talk', data.client.clientId, data.activity);
 		});
 
-		this.socketIOClient.on(
-			'signal',
-			(payload: { data: Record<string, unknown>; from: string; client?: Client }) => {
-				this.handleSignal(payload);
-			}
-		);
+		socket.on('signal', (signal) => this.handleSignal(signal));
 	}
-
-	private handleSignal({ data, from, client }: { data: Record<string, unknown>; from: string; client?: Client }): void {
-		if (Object.prototype.hasOwnProperty.call(data, 'mobileHostInfo')) {
-			const mobiledata = data as unknown as { mobileHostInfo: { isHostingMobile: boolean; isGameHost: boolean } };
-			this.events.emit('mobileHostBeacon', from, mobiledata.mobileHostInfo);
+	private handleSignal(signal: IncomingSignal): void {
+		if (!signal || !record(signal.data) || typeof signal.from !== 'string' || !signal.from) return;
+		const { data, from } = signal;
+		if ('mobileHostInfo' in data) {
+			const info = data.mobileHostInfo;
+			if (
+				!record(info) ||
+				info.isHostingMobile !== true ||
+				(info.isGameHost !== undefined && typeof info.isGameHost !== 'boolean')
+			)
+				return;
+			this.events.emit('mobileHostBeacon', from, { isHostingMobile: true, isGameHost: info.isGameHost === true });
 			this.updateConnectingStage(ConnectingStage.searchingForHost);
 			return;
 		}
-
-		if (Object.prototype.hasOwnProperty.call(data, 'gameState')) {
-			if (this.currentHost && from !== this.currentHost) {
-				return;
-			}
-			this.currentHost = from;
+		if ('gameState' in data) {
+			if (from !== this.currentHost) return;
+			const frame = readHostFrame(data, this.gamecode);
+			if (!frame) return;
 			this.lastPing = Date.now();
 			this.updateConnectingStage(ConnectingStage.waitingForHostToEnable);
-			const mobiledata = data as unknown as MobileData;
-			this.events.emit('hostUpdate', mobiledata.gameState, mobiledata.lobbySettings);
+			this.events.emit('hostUpdate', frame.gameState, frame.lobbySettings);
 			return;
 		}
-
-		if (!this.canReconnectPeer(from)) {
-			console.warn('Signal from unknown socket, ignoring');
-			return;
-		}
-		if (!Object.prototype.hasOwnProperty.call(data, 'type')) return;
-
-		const signalData = data as unknown as SignalData;
+		if (!this.canReconnectPeer(from)) return;
+		if (!isPeerSignal(data)) return;
 		const existing = this.peers.get(from);
-		if (signalData.type === 'offer') {
-			if (this.peerOffers.get(from) === signalData.sdp && this.peerConnectionIds.get(from) === signalData.connectionId) {
-				return;
-			}
-			// Both endpoints may retry at once. Keep exactly one of the competing offers.
-			if (
-				existing?.initiator &&
-				(existing.connectionState === 'new' || existing.connectionState === 'connecting') &&
-				(this.socketIOClient.id ?? '') < from
-			) {
-				return;
-			}
-			const peerClient = client ?? this.getClient(from);
-			if (!peerClient) {
-				console.warn('Offer from unknown client, ignoring');
-				return;
-			}
-			const connection = this.createPeerConnection(from, false, peerClient, signalData.connectionId);
-			this.peerOffers.set(from, signalData.sdp);
-			void connection.signal(signalData);
+		if (
+			!acceptsSignal(data, {
+				peer: existing,
+				offer: this.peerOffers.get(from),
+				connectionId: this.peerConnectionIds.get(from),
+				localId: this.socketIOClient.id ?? '',
+				remoteId: from,
+			})
+		)
+			return;
+		if (data.type === 'offer') {
+			const peerClient = this.getClient(from);
+			if (!peerClient) return;
+			const connection = this.createPeerConnection(from, false, peerClient, data.connectionId);
+			this.peerOffers.set(from, data.sdp);
+			void connection.signal(data);
 		} else if (existing) {
-			// Older servers omit the ID; updated ones echo it for the entire handshake.
-			if (signalData.connectionId !== undefined && signalData.connectionId !== this.peerConnectionIds.get(from)) {
-				return;
-			}
-			if (signalData.type === 'answer' && !existing.initiator) return;
-			void existing.signal(signalData);
+			void existing.signal(data);
 		}
 	}
 }

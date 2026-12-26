@@ -45,6 +45,12 @@ jobs:
           npm ci --prefix plugins/bcl-mobile-overlay
           npm --prefix plugins/bcl-mobile-overlay run build
 
+      - name: Check mobile code and browser tests
+        run: |
+          npm --prefix plugins/bcl-mobile-overlay run eslint
+          npm run lint
+          npm test -- --watch=false --browsers=ChromeHeadless --progress=false
+
       # Sourced from the same environment file the production build swaps in, so the
       # artifact name always matches the version baked into the bundle.
       - name: Read app version

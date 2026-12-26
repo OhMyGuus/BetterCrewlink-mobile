@@ -1,35 +1,20 @@
 import { Injectable } from '@angular/core';
 import { ConnectingStage, ConnectionController, ConnectionState } from './ConnectionController.service';
 
-// Desktop beacons mobileHostInfo every 5s (MOBILE_BEACON_INTERVAL_MS in desktop's
-// ConnectionController.ts) - allow a few missed beacons before treating a host as gone.
 const HOST_EXPIRY_MS = 15000;
-const FAILOVER_CHECK_INTERVAL_MS = 8000;
-// No gameState frame from the selected host in this long means it's worth trying someone else.
 const SELECTED_HOST_STALE_MS = 2000;
+const FAILOVER_CHECK_INTERVAL_MS = 500;
 
 interface HostRecord {
-	/** Always true in practice - desktop only ever beacons when its own Mobile Host setting is on. */
-	isHostingMobile: boolean;
 	isGameHost: boolean;
 	lastSeen: number;
+	retryAfter: number;
 }
 
-/**
- * Picks which desktop client to receive game state from and fails over automatically when it
- * goes quiet. This has no desktop equivalent (desktop *is* the host); it existed inline in
- * ConnectionController as `ConnectionCheck()`, which had four bugs the parity audit flagged:
- * the wraparound index could reach an index nothing matches (skipping a whole pass with no
- * host selected), `index++` living inside an `||` meant it didn't advance on game-host matches,
- * the forEach had no early exit so a later match silently overwrote an earlier one in the same
- * pass, and beacon entries were never expired so a host that vanished stayed eligible forever.
- * Rewritten here as its own service with a plain, testable selection algorithm.
- */
-@Injectable({
-	providedIn: 'root',
-})
+/** Selects a desktop broadcaster, preferring a responsive game host. */
+@Injectable({ providedIn: 'root' })
 export class MobileHostService {
-	private hosts = new Map<string, HostRecord>();
+	private readonly hosts = new Map<string, HostRecord>();
 	private lastSelectedIndex = -1;
 	private checkTimer?: ReturnType<typeof setTimeout>;
 
@@ -37,14 +22,12 @@ export class MobileHostService {
 		this.connectionController.events.on('connecting', () => this.reset());
 		this.connectionController.events.on(
 			'mobileHostBeacon',
-			(from: string, info: { isHostingMobile: boolean; isGameHost: boolean }) => {
-				this.onBeacon(from, info);
+			(id: string, info: { isHostingMobile: boolean; isGameHost: boolean }) => {
+				if (info.isHostingMobile) this.onBeacon(id, info.isGameHost);
 			}
 		);
-		this.scheduleCheck();
 	}
 
-	/** Whether `socketId` has ever been seen broadcasting a Mobile Host beacon (used for UI/isbetter). */
 	public isKnownDesktopHost(socketId: string): boolean {
 		return this.hosts.has(socketId);
 	}
@@ -52,83 +35,79 @@ export class MobileHostService {
 	private reset(): void {
 		this.hosts.clear();
 		this.lastSelectedIndex = -1;
+		clearTimeout(this.checkTimer);
+		this.checkTimer = undefined;
 	}
 
-	private onBeacon(from: string, info: { isHostingMobile: boolean; isGameHost: boolean }): void {
-		const isNewHost = !this.hosts.has(from);
-		this.hosts.set(from, { ...info, lastSeen: Date.now() });
-
-		if (this.connectionController.connectionState === ConnectionState.disconnected) return;
-
-		// Don't wait for the next periodic check to react - either we had nobody selected yet, or
-		// the actual game host just appeared/reappeared and should be preferred immediately.
-		if ((isNewHost && !this.connectionController.currentHost) || (info.isGameHost && this.connectionController.currentHost !== from)) {
-			this.selectHost();
+	private onBeacon(id: string, isGameHost: boolean): void {
+		const controller = this.connectionController;
+		if (
+			controller.connectionState === ConnectionState.disconnected ||
+			controller.connectionState === ConnectionState.error
+		)
+			return;
+		const now = Date.now();
+		const retryAfter = this.hosts.get(id)?.retryAfter ?? 0;
+		this.hosts.set(id, { isGameHost, lastSeen: now, retryAfter });
+		if (!controller.currentHost || (isGameHost && retryAfter <= now && controller.currentHost !== id)) {
+			this.selectHost(now);
 		}
+		if (this.checkTimer === undefined) this.scheduleCheck();
 	}
 
 	private scheduleCheck(): void {
 		this.checkTimer = setTimeout(() => {
+			this.checkTimer = undefined;
 			this.checkFailover();
-			this.scheduleCheck();
+			if (this.hosts.size) this.scheduleCheck();
 		}, FAILOVER_CHECK_INTERVAL_MS);
 	}
 
 	private checkFailover(): void {
-		if (this.connectionController.connectionState === ConnectionState.disconnected) {
+		const controller = this.connectionController;
+		if (
+			controller.connectionState === ConnectionState.disconnected ||
+			controller.connectionState === ConnectionState.error
+		) {
+			this.reset();
 			return;
 		}
-
 		const now = Date.now();
-		for (const [socketId, record] of this.hosts) {
-			if (now - record.lastSeen > HOST_EXPIRY_MS) {
-				this.hosts.delete(socketId);
-				if (this.connectionController.currentHost === socketId) {
-					this.connectionController.currentHost = undefined;
-				}
-			}
+		for (const [id, record] of this.hosts) {
+			if (now - record.lastSeen > HOST_EXPIRY_MS) this.hosts.delete(id);
 		}
-
-		const selectedHostStale =
-			this.connectionController.currentHost !== undefined &&
-			this.connectionController.lastPing !== -1 &&
-			now - this.connectionController.lastPing > SELECTED_HOST_STALE_MS;
-
-		if (!this.connectionController.currentHost || selectedHostStale) {
-			if (selectedHostStale) {
-				this.connectionController.currentHost = undefined;
-			}
-			this.selectHost();
+		const selected = controller.currentHost;
+		if (selected) {
+			const record = this.hosts.get(selected);
+			if (record && now - controller.lastPing < SELECTED_HOST_STALE_MS) return;
+			if (record) record.retryAfter = now + HOST_EXPIRY_MS;
+			controller.events.emit('hostStale');
+			controller.currentHost = undefined;
 		}
+		this.selectHost(now);
 	}
 
-	/**
-	 * Prefers the actual Among Us game host when known; otherwise deterministically round-robins
-	 * through the other eligible hosts, wrapping correctly at the list boundary.
-	 */
-	private selectHost(): void {
-		const gameHost = Array.from(this.hosts.entries()).find(([, record]) => record.isGameHost);
-		if (gameHost) {
-			this.chooseHost(gameHost[0]);
-			return;
-		}
-
-		const eligible = Array.from(this.hosts.keys());
-		if (eligible.length === 0) {
-			this.connectionController.currentHost = undefined;
-			return;
-		}
-		this.lastSelectedIndex = (this.lastSelectedIndex + 1) % eligible.length;
-		this.chooseHost(eligible[this.lastSelectedIndex]);
-	}
-
-	private chooseHost(socketId: string): void {
-		if (this.connectionController.currentHost === socketId) return;
-		this.connectionController.currentHost = socketId;
-		this.connectionController.socketIOClient?.emit('signal', {
-			to: socketId,
-			data: { mobilePlayerInfo: { code: this.connectionController.gamecode, askingForHost: true } },
+	private selectHost(now: number): void {
+		const candidates = Array.from(this.hosts.keys());
+		if (!candidates.length) return;
+		const preferred = candidates.find((id) => {
+			const host = this.hosts.get(id);
+			return host.isGameHost && host.retryAfter <= now;
 		});
-		this.connectionController.updateConnectingStage(ConnectingStage.waitingForHostToEnable);
+		// If all hosts missed frames, retry in turn, including a sole broadcaster.
+		const ready = candidates.some((id) => this.hosts.get(id).retryAfter <= now);
+		do {
+			this.lastSelectedIndex = (this.lastSelectedIndex + 1) % candidates.length;
+		} while (ready && this.hosts.get(candidates[this.lastSelectedIndex]).retryAfter > now);
+		const socketId = preferred ?? candidates[this.lastSelectedIndex];
+		const controller = this.connectionController;
+		if (controller.currentHost === socketId) return;
+		controller.currentHost = socketId;
+		controller.lastPing = now;
+		controller.socketIOClient?.emit('signal', {
+			to: socketId,
+			data: { mobilePlayerInfo: { code: controller.gamecode, askingForHost: true } },
+		});
+		controller.updateConnectingStage(ConnectingStage.waitingForHostToEnable);
 	}
 }

@@ -2,6 +2,7 @@ import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrateg
 import { GameHelperService } from '../../services/game-helper.service';
 import { ILobbySettings } from '../../common/ISettings';
 import { GameState } from '../../common/AmongUsState';
+import { defaultVoiceRules } from '../../common/voiceRules';
 
 interface LobbyToggle {
 	label: string;
@@ -61,6 +62,10 @@ export class LobbySettingsComponent implements OnInit, OnDestroy {
 		return [
 			{ label: 'Vision hearing', value: settings.visionHearing },
 			{ label: 'Walls block audio', value: settings.wallsBlockAudio },
+			{ label: 'Muffle closed doors', value: settings.muffleClosedDoors },
+			{ label: 'Global ghost voice', value: settings.globalGhostVoice },
+			{ label: 'External voice chat', value: settings.externalVoiceChat },
+			{ label: 'Camera filter', value: settings.cameraFilter ?? defaultVoiceRules.cameraFilter },
 			{ label: 'Hear through cameras', value: settings.hearThroughCameras },
 			{ label: 'Haunting', value: settings.haunting },
 			{ label: 'Hear impostors in vents', value: settings.hearImpostorsInVents },
@@ -70,6 +75,30 @@ export class LobbySettingsComponent implements OnInit, OnDestroy {
 			{ label: 'Meetings-only mode', value: settings.meetingGhostOnly },
 			{ label: 'Impostor radio', value: settings.impostorRadioEnabled },
 			{ label: 'Private impostor radio', value: settings.impostorRadioPrivate },
+		];
+	}
+
+	voiceRules(): { label: string; value: string }[] {
+		const rules = { ...defaultVoiceRules, ...this.lobbySettings };
+		const channel = {
+			nearby: 'Nearby',
+			global: 'Global',
+			globalExceptComms: 'Nearby during comms sabotage, otherwise global',
+		};
+		return [
+			{ label: 'Crew ghosts hear', value: rules.crewGhostHear },
+			{ label: 'Crew ghosts speak to', value: rules.crewGhostTalk },
+			{ label: 'Impostor ghosts hear', value: rules.impostorGhostHear },
+			{ label: 'Impostor ghosts speak to', value: rules.impostorGhostTalk },
+			{ label: 'Ghosts hear', value: rules.ghostHearStatus },
+			{
+				label: 'Ghosts speak to',
+				value: rules.ghostTalkStatus === 'default' ? 'Dead players and haunting' : rules.ghostTalkStatus,
+			},
+			{ label: 'Impostor channel', value: channel[rules.impostorChannel] },
+			{ label: 'Vent filter for listeners', value: rules.ventFilter },
+			{ label: 'Grace period', value: (rules.gracePeriod ?? 0) + ' s' },
+			{ label: 'Voice disguise strength', value: (rules.voiceDisguise ?? 0) + '%' },
 		];
 	}
 

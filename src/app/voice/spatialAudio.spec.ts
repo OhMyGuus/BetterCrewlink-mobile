@@ -102,6 +102,7 @@ function run(overrides: Partial<VoiceAudioInput> = {}) {
 		other: makePlayer({ id: 2, clientId: 2, x: 1, y: 0 }),
 		maxDistance: 5.32,
 		impostorRadioClientId: -1,
+		inGracePeriod: false,
 		...overrides,
 	});
 }
@@ -201,6 +202,122 @@ describe('calculateVoiceAudio', () => {
 		expect(result.panPosition).toEqual([0, 0]);
 	});
 
+	it('separates Submerged decks without muting meetings or authorized global channels', () => {
+		const state = makeState({ map: MapType.SUBMERGED });
+		const me = makePlayer({ y: 14, isImpostor: true });
+		const other = makePlayer({ y: -34, isImpostor: true });
+		const input = { state, me, other, maxDistance: 60 };
+		expect(run(input).gain).toBe(0);
+		const rules = makeLobbySettings({ impostorChannel: 'globalExceptComms' });
+		expect(run({ ...input, activeLobbySettings: rules }).panPosition).toEqual([0, 0]);
+		state.comsSabotaged = true;
+		expect(run({ ...input, activeLobbySettings: rules }).gain).toBe(0);
+		rules.impostorChannel = 'global';
+		expect(run({ ...input, activeLobbySettings: rules }).gain).toBe(1);
+		state.gameState = GameState.DISCUSSION;
+		expect(run(input).gain).toBe(1);
+	});
+
+	it('keeps Submerged camera sound with the listener on the selected feed', () => {
+		const state = makeState({ map: MapType.SUBMERGED, currentCamera: CameraLocation.SubmergedUpperLobby });
+		const me = makePlayer({ isLocal: true, x: -3.0261, y: -34.8552 });
+		const other = makePlayer({ x: 6.9288, y: 9.4912 });
+		const activeLobbySettings = makeLobbySettings({ hearThroughCameras: true });
+		const input = { state, me, other, activeLobbySettings, maxDistance: 60 };
+		expect(run(input).gain).toBe(0.8);
+		me.isLocal = false;
+		expect(run(input).gain).toBe(0);
+		me.isLocal = true;
+		state.currentCamera = CameraLocation.SubmergedLowerLobby;
+		expect(run(input).gain).toBe(0);
+		state.currentCamera = CameraLocation.Skeld;
+		expect(run(input).gain).toBe(0);
+	});
+
+	it('rejects invalid coordinates, missing cameras and a different player’s camera', () => {
+		const state = makeState({ map: MapType.FUNGLE, currentCamera: CameraLocation.East });
+		const me = makePlayer({ isLocal: true });
+		const other = makePlayer({ x: 30, y: -15.7 });
+		const activeLobbySettings = makeLobbySettings({ hearThroughCameras: true });
+		const input = { state, me, other, activeLobbySettings };
+		expect(run(input).gain).toBe(0);
+		state.map = MapType.POLUS;
+		expect(run(input).gain).toBe(0.8);
+		activeLobbySettings.cameraFilter = false;
+		expect(run(input).gain).toBe(1);
+		expect(run(input).panPosition).toEqual([1, 0]);
+		me.isLocal = false;
+		expect(run(input).gain).toBe(0);
+		me.isLocal = true;
+		other.bugged = true;
+		expect(run(input).gain).toBe(0);
+		other.bugged = false;
+		other.x = Number.NaN;
+		expect(run(input).panPosition).toBeNull();
+	});
+
+	it('intersects both ghosts’ role and life-status restrictions even for global chat', () => {
+		const me = makePlayer({ isDead: true });
+		const other = makePlayer({ x: 55, isDead: true, isImpostor: true });
+		const activeLobbySettings = makeLobbySettings({
+			globalGhostVoice: true,
+			crewGhostHear: 'impostors',
+			impostorGhostTalk: 'crew',
+		});
+		const input = { me, other, activeLobbySettings };
+		expect(run(input).gain).toBe(1);
+		activeLobbySettings.crewGhostHear = 'crew';
+		expect(run(input).gain).toBe(0);
+		activeLobbySettings.crewGhostHear = 'all';
+		activeLobbySettings.impostorGhostTalk = 'none';
+		expect(run(input).gain).toBe(0);
+		activeLobbySettings.impostorGhostTalk = 'all';
+		activeLobbySettings.ghostHearStatus = 'living';
+		expect(run(input).gain).toBe(0);
+		activeLobbySettings.ghostHearStatus = 'all';
+		activeLobbySettings.ghostTalkStatus = 'living';
+		expect(run(input).gain).toBe(0);
+		me.isDead = false;
+		other.x = 1;
+		expect(run(input).gain).toBe(1);
+		activeLobbySettings.meetingGhostOnly = true;
+		expect(run(input).gain).toBe(0);
+		expect(run({ ...input, inGracePeriod: true }).gain).toBe(1);
+	});
+
+	it('respects external voice chat and meetings-only ghost channels', () => {
+		const me = makePlayer({ isDead: true });
+		const other = makePlayer({ isDead: true, x: 20 });
+		const activeLobbySettings = makeLobbySettings({ meetingGhostOnly: true, ghostsCanTalkIngame: true });
+		const input = { me, other, activeLobbySettings };
+		expect(run(input).gain).toBe(1);
+		activeLobbySettings.meetingGhostOnly = false;
+		activeLobbySettings.externalVoiceChat = true;
+		other.x = 1;
+		expect(run(input).gain).toBe(0);
+		expect(run({ ...input, state: makeState({ gameState: GameState.DISCUSSION }) }).gain).toBe(1);
+	});
+
+	it('uses the vent filter only for the selected listeners and preserves private radio', () => {
+		const me = makePlayer({ isImpostor: true });
+		const other = makePlayer({ isImpostor: true, inVent: true, clientId: 5 });
+		const activeLobbySettings = makeLobbySettings({
+			hearImpostorsInVents: true,
+			ventFilter: 'inside',
+			impostorRadioEnabled: true,
+			impostorRadioPrivate: true,
+		});
+		const input = { me, other, activeLobbySettings };
+		expect(run(input).gain).toBe(1);
+		me.inVent = true;
+		expect(run(input).gain).toBe(0.5);
+		activeLobbySettings.hearImpostorsInVents = false;
+		expect(run(input).gain).toBe(0);
+		expect(run({ ...input, impostorRadioClientId: 5 }).muffle).toEqual({ type: 'highpass', frequency: 1000, q: 10 });
+		me.isImpostor = false;
+		expect(run({ ...input, impostorRadioClientId: 5 }).gain).toBe(0);
+	});
+
 	describe('impostor radio', () => {
 		it('lets a living impostor hear the transmitting impostor regardless of distance', () => {
 			const result = run({
@@ -235,15 +352,21 @@ describe('calculateVoiceAudio', () => {
 	});
 
 	describe('walls block audio', () => {
-		// Real geometry against MIRA_HQ door 0 (`doorMaps[MIRA_HQ][0] = 'M 44.942 37.086 H 47.27'`,
-		// a horizontal segment in SVG space). poseCollide's transform is
-		// `svgX = gameX + 40, svgY = 40 - gameY`, so a vertical game-space segment from
-		// (5, 2) to (5, 4) becomes the SVG segment (45, 38)-(45, 36), which crosses the door's
-		// line (svgY 37.086, svgX 44.942-47.27) at x=45. Chosen over spying on `poseCollide`
-		// because ESM named exports aren't spy-able (their bindings aren't writable) - this
-		// exercises the real ColliderMap collision math instead of stubbing it out.
+		// The segment from (5, 2) to (5, 4) crosses MIRA HQ door 0.
 		const wallBlockedMe = () => makePlayer({ id: 1, clientId: 1, isLocal: true, x: 5, y: 2 });
 		const wallBlockedOther = () => makePlayer({ id: 2, clientId: 2, x: 5, y: 4 });
+
+		it('muffles closed doors without making walls transparent', () => {
+			const state = makeState({ map: MapType.MIRA_HQ, closedDoors: [0] });
+			const me = makePlayer({ x: 6, y: 2.8 });
+			const other = makePlayer({ x: 6, y: 3.1 });
+			const activeLobbySettings = makeLobbySettings({ wallsBlockAudio: true, muffleClosedDoors: true });
+			const input = { state, me, other, activeLobbySettings };
+			expect(run(input).gain).toBe(0.5);
+			other.x = 3;
+			state.closedDoors = [];
+			expect(run(input).gain).toBe(0);
+		});
 
 		it('mutes a within-range player when a closed door blocks the path and wallsBlockAudio is enabled', () => {
 			const result = run({

@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { IDeviceInfo } from './smallInterfaces';
-import { AndroidPermissions } from '@awesome-cordova-plugins/android-permissions/ngx';import { Platform } from '@ionic/angular';
+import { AndroidPermissions } from '@awesome-cordova-plugins/android-permissions/ngx';
+import { Platform } from '@ionic/angular';
 import { ConnectingStage, ConnectionController, ConnectionState } from './ConnectionController.service';
 import { AmongUsState } from '../common/AmongUsState';
 import { VoiceController } from './voice-controller.service';
@@ -75,65 +76,67 @@ export class GameHelperService {
 		private backgroundMode: BackgroundMode,
 		private settings: SettingsService
 	) {
-		this.IsMobile = true;//this.platform.is('cordova') || this.platform.is('android') || this.platform.is('mobile');
+		this.IsMobile = true; //this.platform.is('cordova') || this.platform.is('android') || this.platform.is('mobile');
 		this.load();
 	}
 
-	reconnect() {
-		this.cManager.disconnect(false);
+	private connectionAttempt = 0;
+
+	private joinVoice(): void {
+		const settings = this.settings.get();
 		this.cManager.connect(
 			this.settings.getVoiceServer(),
-			this.settings.get().gamecode.toUpperCase(),
-			this.settings.get().username,
-			this.settings.get().selectedMicrophone.deviceId,
-			this.settings.get().natFix
+			settings.gamecode.toUpperCase(),
+			settings.username,
+			settings.selectedMicrophone.deviceId,
+			settings.natFix
 		);
-		setTimeout(() => {
-			this.updateViews();
-		}, 1500);
+		this.updateViews();
 	}
 
-	connect() {
-		this.disconnect(false);
-		this.error = undefined;
+	reconnect(): void {
+		if (!this.cManager.audioController.stream) {
+			void this.connect();
+			return;
+		}
+		this.connectionAttempt++;
+		this.cManager.disconnect(false);
+		this.joinVoice();
+	}
 
-		this.requestPermissions().then(async (haspermissions) => {
-			if (!haspermissions) {
-				console.error('permissions failed');
-				this.cManager.connectionState = ConnectionState.error;
-				this.error = 'No permissions to use microphone.';
-				return;
-			}
-			// Android 14+ requires the mic to be actively capturing before a
-			// "microphone" type foreground service can be started, otherwise
-			// backgroundMode.enable() crashes with a SecurityException.
+	async connect(): Promise<void> {
+		this.disconnect(false);
+		const attempt = this.connectionAttempt;
+		this.error = undefined;
+		this.cManager.error = undefined;
+		this.cManager.connectionState = ConnectionState.connecting;
+		this.cManager.connectingStage = ConnectingStage.startingMicrophone;
+		this.updateViews();
+		try {
+			const allowed = await this.requestPermissions();
+			if (attempt !== this.connectionAttempt) return;
+			if (!allowed) throw new Error('No permission to use microphone.');
 			this.cManager.deviceID = this.settings.get().selectedMicrophone.deviceId;
 			await this.cManager.audioController.startAudio();
-			// cordova-plugin-background-mode's default notification icon is a
-			// drawable/mipmap literally named "icon", which this app never had.
-			// startForeground() then posts a notification with resource id 0 -
-			// ActivityManager logs "Attempted to start a foreground service ...
-			// with a broken notification (no icon...)" and does not grant the
-			// service real foreground protection, so the OS (especially
-			// battery-aggressive OEM skins) freezes the process - and the mic -
-			// shortly after the user switches to another app.
+			if (attempt !== this.connectionAttempt || !this.cManager.audioController.stream) return;
+			// Android requires active microphone capture before the foreground service starts.
 			this.backgroundMode.setDefaults({ icon: 'ic_launcher' });
 			this.backgroundMode.enable();
-			this.cManager.connect(
-				this.settings.getVoiceServer(),
-				this.settings.get().gamecode.toUpperCase(),
-				this.settings.get().username,
-				this.settings.get().selectedMicrophone.deviceId,
-				this.settings.get().natFix
-			);
-			this.showNotification();
-		});
-		setTimeout(() => {
+			this.joinVoice();
+		} catch (error) {
+			if (attempt !== this.connectionAttempt) return;
+			this.cManager.disconnect(true);
+			this.backgroundMode.disable();
+			this.cManager.connectionState = ConnectionState.error;
+			this.error = error instanceof Error ? error.message : 'Microphone unavailable';
 			this.updateViews();
-		}, 1500);
+			return;
+		}
+		void this.showNotification().catch((error) => console.warn('Notification unavailable', error));
 	}
 
 	disconnect(disableBackgroundMode = true) {
+		this.connectionAttempt++;
 		if (disableBackgroundMode) {
 			this.backgroundMode.disable();
 			if (this.IsMobile) {
@@ -203,7 +206,6 @@ export class GameHelperService {
 		try {
 			await this.cManager.audioController.requestPermissions();
 		} catch {
-			this.error = 'No permission to use microphone';
 			return false;
 		}
 		return true;
@@ -237,24 +239,25 @@ export class GameHelperService {
 		// positional id would be matched against (and overwrite) the persisted selection, or the
 		// hardcoded default would win before the stored value ever arrived.
 		void this.settings.load().then(() => {
-			this.cManager.audioController.getDevices().then((devices) => {
-				this.microphones = devices.filter((o) => o.kind === 'audioinput');
-				this.speakers = devices.filter((o) => o.kind === 'audiooutput');
-				const storedMicrophone = this.settings.get().selectedMicrophone;
-				if (!this.microphones.some((o) => o.id === storedMicrophone?.id)) {
-					this.settings.get().selectedMicrophone = this.microphones[0] ?? {
-						id: 0,
-						label: 'default',
-						deviceId: 'default',
-						kind: 'audioinput',
-					};
-				} else {
-					this.settings.get().selectedMicrophone = this.microphones.find(
-						(o) => o.id === storedMicrophone.id
-					);
-				}
-				this.updateViews();
-			});
+			void this.cManager.audioController
+				.getDevices()
+				.then((devices) => {
+					this.microphones = devices.filter((o) => o.kind === 'audioinput');
+					this.speakers = devices.filter((o) => o.kind === 'audiooutput');
+					const storedMicrophone = this.settings.get().selectedMicrophone;
+					if (!this.microphones.some((o) => o.id === storedMicrophone?.id)) {
+						this.settings.get().selectedMicrophone = this.microphones[0] ?? {
+							id: 0,
+							label: 'default',
+							deviceId: 'default',
+							kind: 'audioinput',
+						};
+					} else {
+						this.settings.get().selectedMicrophone = this.microphones.find((o) => o.id === storedMicrophone.id);
+					}
+					this.updateViews();
+				})
+				.catch((error) => console.warn('Audio device enumeration failed', error));
 		});
 
 		// this.connect();
@@ -264,7 +267,7 @@ export class GameHelperService {
 			switch (info.action) {
 				case 'REFRESH': {
 					this.reconnect();
-					break; 
+					break;
 				}
 				case 'MUTEAUDIO': {
 					this.muteAudio();
@@ -285,21 +288,10 @@ export class GameHelperService {
 			}
 			console.log('Notification action done');
 		});
-		this.cManager.events.on('player_talk', async (clientId: number, talking: boolean) => {
-			if (!this.IsMobile) {
-				return;
-			}
-			setTimeout(
-				() => {
-					const player = this.cManager.getPlayer(clientId);
-					if (player && this.voiceController.isTalking(clientId) === talking) {
-						BetterCrewlinkNativeService.showTalking({
-							color: player.colorId,
-							talking,
-						});
-					}
-				},
-				talking ? 0 : 2000
+		this.cManager.events.on('visible_talk', (color: number, talking: boolean) => {
+			if (!this.IsMobile) return;
+			void BetterCrewlinkNativeService.showTalking({ color, talking }).catch((error) =>
+				console.warn('Unable to update speaker indicator', error)
 			);
 		});
 

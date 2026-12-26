@@ -1,12 +1,11 @@
 import type { IDeviceInfo, PlayerSettingsMap, VoiceServerOption } from '../services/smallInterfaces';
+import type { VoiceRules } from './voiceRules';
+import type { VoiceServer } from './serverBook';
 
-// --- verbatim from bettercrewlink (desktop) v3.2.1 src/common/ISettings.d.ts ---
-// Keep this block textually identical to desktop's `ILobbySettings`; see
-// scripts/check-schema-drift.mjs, which fails the build if desktop adds, removes
-// or renames a field here without a matching mobile update.
-export interface ILobbySettings {
+export interface ILobbySettings extends VoiceRules {
 	maxDistance: number;
 	visionHearing: boolean;
+	visionMultiplier: number;
 	haunting: boolean;
 	hearImpostorsInVents: boolean;
 	impostersHearImpostersInvent: boolean;
@@ -15,13 +14,18 @@ export interface ILobbySettings {
 	commsSabotage: boolean;
 	deadOnly: boolean;
 	meetingGhostOnly: boolean;
+	ghostsCanTalkIngame: boolean;
+	gracePeriod: number;
+	voiceDisguise: number;
 	hearThroughCameras: boolean;
 	wallsBlockAudio: boolean;
+	muffleClosedDoors: boolean;
+	globalGhostVoice: boolean;
+	externalVoiceChat: boolean;
 	publicLobby_on: boolean;
 	publicLobby_title: string;
 	publicLobby_language: string;
 }
-// --- end verbatim block ---
 
 /**
  * Mobile's own persisted-settings shape. Desktop's `ISettings.d.ts` covers
@@ -33,6 +37,7 @@ export interface ILobbySettings {
 export interface ISettings {
 	voiceServerOption: VoiceServerOption;
 	customVoiceServer: string;
+	voiceServers?: VoiceServer[];
 	username: string;
 	gamecode: string;
 	selectedMicrophone: IDeviceInfo;

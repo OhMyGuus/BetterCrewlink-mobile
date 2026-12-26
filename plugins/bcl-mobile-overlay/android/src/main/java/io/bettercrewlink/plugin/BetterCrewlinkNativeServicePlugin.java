@@ -8,24 +8,20 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.Bridge;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.ServiceConnection;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Log;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.provider.Settings;
 import android.net.Uri;
-import android.text.Html;
-import android.text.SpannableString;
-
-import java.util.Timer;
-import java.util.TimerTask;
-import static androidx.core.content.ContextCompat.getSystemService;
-
-import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
@@ -33,145 +29,202 @@ import androidx.core.app.NotificationManagerCompat;
 public class BetterCrewlinkNativeServicePlugin extends Plugin {
 
     static Bridge bridgeP;
-    private Boolean audionMuted = false;
+    private boolean audioMuted = false;
     private boolean micMuted = false;
-    private boolean timmerRunning = false;
-    private boolean running = false;
-    private boolean overlayShown = false;
+    private static final long REFRESH_INTERVAL_MS = 5000;
+    private static final int NOTIFICATION_ID = -574543954;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private OverlayConnection overlay;
+    private boolean permissionPrompted;
+
+    private final Runnable refresh = new Runnable() {
+        @Override
+        public void run() {
+            if (overlay != null && !Settings.canDrawOverlays(getContext())) {
+                permissionMissing();
+            }
+            createNotification();
+            main.postDelayed(this, REFRESH_INTERVAL_MS);
+        }
+    };
+
+    private final class OverlayConnection implements ServiceConnection {
+        final OverlaySession session = new OverlaySession();
+
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (overlay != this) return;
+            OverlayService.OverlayBinder ui = (OverlayService.OverlayBinder) binder;
+            session.attach(state -> ui.render(state, () -> {
+                if (overlay == this) permissionMissing();
+            }));
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            if (overlay == this) stopOverlay();
+        }
+
+        @Override
+        public void onBindingDied(ComponentName name) {
+            onServiceDisconnected(name);
+        }
+    }
+
+    private void stopOverlay() {
+        if (overlay == null) return;
+        OverlayConnection current = overlay;
+        overlay = null;
+        current.session.close();
+        getContext().unbindService(current);
+    }
+
+    private void permissionMissing() {
+        stopOverlay();
+        bridge.triggerWindowJSEvent("overlay_permission_missing", "{}");
+    }
+
+    private void updateOverlay(boolean enabled) {
+        if (!enabled) {
+            permissionPrompted = false;
+            stopOverlay();
+            return;
+        }
+        Context context = getContext();
+        if (!Settings.canDrawOverlays(context)) {
+            permissionMissing();
+            if (!permissionPrompted) {
+                permissionPrompted = true;
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.getPackageName()));
+                try {
+                    getActivity().startActivity(intent);
+                } catch (ActivityNotFoundException | SecurityException error) {
+                    Log.w("OverlayPlugin", "Overlay settings unavailable", error);
+                }
+            }
+            return;
+        }
+        permissionPrompted = false;
+        if (overlay == null) {
+            OverlayConnection connection = new OverlayConnection();
+            try {
+                if (!context.bindService(new Intent(context, OverlayService.class), connection, Context.BIND_AUTO_CREATE)) {
+                    context.unbindService(connection);
+                    bridge.triggerWindowJSEvent("overlay_permission_missing", "{}");
+                    return;
+                }
+            } catch (SecurityException error) {
+                Log.w("OverlayPlugin", "Unable to bind overlay", error);
+                permissionMissing();
+                return;
+            }
+            overlay = connection;
+        }
+        overlay.session.setMuted(micMuted, audioMuted);
+    }
 
     @PluginMethod()
     public void showNotification(PluginCall call) {
-        Boolean audioMuted = call.getBoolean("audiomuted");
-        Boolean micMuted = call.getBoolean("micmuted");
-        Boolean overlayEnabled = call.getBoolean("overlayEnabled");
-
-        this.audionMuted = audioMuted;
-        this.micMuted = micMuted;
-        String message = call.getString("message");
-        String CallbackId = call.getCallbackId();
-        JSObject ret = new JSObject();
-        ret.put("result", "ok");
-        CreateNotification();
-        call.resolve(ret);
-        CreateTimer();
-        OverlayService.updateMuteIcons(micMuted, audioMuted);
-        if ((!overlayShown) && overlayEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (!Settings.canDrawOverlays(this.getContext())) {
-                bridge.triggerWindowJSEvent("overlay_permission_missing", "{}");
-                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + this.getContext().getPackageName()));
-                getActivity().startActivity(intent);
-            } else {
-                Context context = this.getContext();
-                context.startService(new Intent(context, OverlayService.class));
-                overlayShown = true;
-            }
-        }
-        if (overlayShown) {
-            OverlayService.HideShow(false);
-        }
-        running = true;
+        main.post(() -> {
+            audioMuted = call.getBoolean("audiomuted", false);
+            micMuted = call.getBoolean("micmuted", false);
+            createNotification();
+            main.removeCallbacks(refresh);
+            main.postDelayed(refresh, REFRESH_INTERVAL_MS);
+            updateOverlay(call.getBoolean("overlayEnabled", false));
+            resolve(call);
+        });
     }
 
     @PluginMethod()
     public void showTalking(PluginCall call) {
-        int color = call.getInt("color", -1);
-        Boolean talking = call.getBoolean("talking", false);
-        OverlayService.setVisible(color, talking);
+        main.post(() -> {
+            if (overlay != null) {
+                overlay.session.setTalking(call.getInt("color", -1), call.getBoolean("talking", false));
+            }
+            resolve(call);
+        });
+    }
+
+    private void resolve(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("result", "ok");
+        result.put("value", "ok");
+        call.resolve(result);
+    }
+
+    private void stop() {
+        main.removeCallbacks(refresh);
+        permissionPrompted = false;
+        stopOverlay();
+        if (bridgeP == bridge) bridgeP = null;
+        NotificationManagerCompat.from(getContext()).cancel(NOTIFICATION_ID);
     }
 
     @PluginMethod()
     public void disconnect(PluginCall call) {
-        if (overlayShown)
-            OverlayService.HideShow(true);
-
-        running = false;
+        main.post(() -> {
+            stop();
+            resolve(call);
+        });
     }
 
-    private void CreateTimer() {
-        if (timmerRunning) {
-            return;
-        }
-        timmerRunning = true;
-        Timer t = new Timer();
-        t.scheduleAtFixedRate(new TimerTask() {
-            @Override
-            public void run() {
-                OnTimerTick();
-            }
-        }, 1000, 5000);
-    }
-
-    private void OnTimerTick() {
-        if (running)
-            CreateNotification();
-    }
-
-    boolean NotifactionChannelCreated = false;
-
-    private void createNotificationChannel() {
-        if (NotifactionChannelCreated) {
-            return;
-        }
-        // Create the NotificationChannel, but only on API 26+ because
-        // the NotificationChannel class is new and not in the support library
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            CharSequence name = "1";
-            String description = "2";
-            int importance = NotificationManager.IMPORTANCE_DEFAULT;
-            NotificationChannel channel = new NotificationChannel("1", name, importance);
-            channel.setSound(null, null);
-            channel.setDescription(description);
-            // Register the channel with the system; you can't change the importance
-            // or other notification behaviors after this
-            NotificationManager notificationManager = getSystemService(this.getContext(), NotificationManager.class);
-            notificationManager.createNotificationChannel(channel);
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        if (permissionPrompted && Settings.canDrawOverlays(getContext())) {
+            updateOverlay(true);
+        } else if (overlay != null && !Settings.canDrawOverlays(getContext())) {
+            permissionMissing();
         }
     }
 
-    public PendingIntent createAction(String action) {
-        Intent intent = new Intent(this.getContext(), BetterCrewlinkNativeService.class);
+    @Override
+    protected void handleOnDestroy() {
+        main.removeCallbacksAndMessages(null);
+        stop();
+        super.handleOnDestroy();
+    }
+
+    private PendingIntent createAction(String action) {
+        Intent intent = new Intent(this.getContext(), NotificationActionReceiver.class);
         intent.setAction(action);
-        PendingIntent piAction1 = PendingIntent.getService(
+        return PendingIntent.getBroadcast(
                 this.getContext(),
                 0,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        return piAction1;
     }
-    int notificationCount = 0;
 
-    public void CreateNotification() {
-      //  createNotificationChannel();
+    private void createNotification() {
         bridgeP = bridge;
-        BetterCrewlinkNativeService service = getSystemService(this.getContext(), BetterCrewlinkNativeService.class);
-        PendingIntent refreshAction = createAction(BetterCrewlinkNativeService.REFRESH);
-        String body = "<b>Guus(red)</b> talking <br><b>player2(lime)</b> talking";
-        SpannableString spannableString = new SpannableString(Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY));
-
+        Context context = getContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        PendingIntent refreshAction = createAction(NotificationActionReceiver.REFRESH);
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this.getContext(),
                 "bettercrewlink-background-id")
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(refreshAction)
                 .setContentTitle("BetterCrewlink")
                 .setContentText("Click to refresh or expand for more")
-
-                // .setStyle(new
-                // NotificationCompat.BigTextStyle().bigText(spannableString).setBigContentTitle("BetterCrewlink"))
                 .addAction(0, "refresh", refreshAction)
                 .addAction(0, this.micMuted ? "unmute" : "mute",
-                        createAction(BetterCrewlinkNativeService.MUTEMICROPHONE))
-                .addAction(0, this.audionMuted ? "undeafen" : "deafen",
-                        createAction(BetterCrewlinkNativeService.MUTEAUDIO))
+                        createAction(NotificationActionReceiver.MUTE_MICROPHONE))
+                .addAction(0, this.audioMuted ? "undeafen" : "deafen",
+                        createAction(NotificationActionReceiver.MUTE_AUDIO))
                 .setAutoCancel(false)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT);
 
-        NotificationManagerCompat notificationManager = NotificationManagerCompat.from(this.getContext());
-
-        // notificationId is a unique int for each notification that you must define
-
-        notificationManager.notify(-574543954, builder.build());
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build());
+        } catch (SecurityException error) {
+            Log.w("OverlayPlugin", "Notification permission unavailable", error);
+        }
     }
 
 }

@@ -36,6 +36,16 @@
 						<ion-label>{{ maxDistance() ?? '?' }}</ion-label>
 					</ion-col>
 				</ion-item>
+				@for (rule of voiceRules(); track rule.label) {
+					<ion-item color="secondary">
+						<ion-col size="7" class="settingLabelCol">
+							<ion-label>{{ rule.label }}</ion-label>
+						</ion-col>
+						<ion-col size="5">
+							<ion-label class="ion-text-wrap">{{ rule.value }}</ion-label>
+						</ion-col>
+					</ion-item>
+				}
 				@for (toggle of toggles(); track toggle.label) {
 					<ion-item color="secondary">
 						<ion-col size="7" class="settingLabelCol">

@@ -101,6 +101,17 @@
 								Disconnect
 							</ion-button>
 						</ion-row>
+						@if (gameHelper.voiceController.canFilter) {
+							<ion-row class="ion-justify-content-center" aria-live="polite">
+								<ion-button size="small" (click)="gameHelper.voiceController.cycleListeningMode()">
+									@switch (gameHelper.voiceController.listeningMode) {
+										@case ('all') { Hear all allowed voices }
+										@case ('living') { Hear living players only }
+										@case ('ghosts') { Hear ghosts only }
+									}
+								</ion-button>
+							</ion-row>
+						}
 						@if (canUseImpostorRadio()) {
 							<ion-row class="ion-justify-content-center">
 								<ion-button
