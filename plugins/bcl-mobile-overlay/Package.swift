@@ -3,14 +3,14 @@ import PackageDescription
 
 let package = Package(
     name: "BclMobileOverlay",
-    platforms: [.iOS(.v14)],
+    platforms: [.iOS(.v16)],
     products: [
         .library(
             name: "BclMobileOverlay",
             targets: ["BetterCrewlinkNativeServicePlugin"])
     ],
     dependencies: [
-        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "7.0.0")
+        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "9.2.1")
     ],
     targets: [
         .target(
