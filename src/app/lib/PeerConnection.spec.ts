@@ -10,6 +10,29 @@ function createSilentStream(): MediaStream {
 }
 
 describe('PeerConnection', () => {
+	it('negotiates the requested Opus packet time on both relay descriptions', async () => {
+		const context = new AudioContext();
+		const stream = context.createMediaStreamDestination().stream;
+		const options = { stream, config: { iceTransportPolicy: 'relay' }, relayPacketTimeMs: 40 } as const;
+		const caller = new PeerConnection({ initiator: true, ...options });
+		const receiver = new PeerConnection({ initiator: false, ...options });
+		try {
+			const offer = new Promise<SignalData>((resolve) => caller.on('signal', resolve));
+			const answer = new Promise<SignalData>((resolve) => receiver.on('signal', resolve));
+			const request = await offer;
+			expect(request.type === 'offer' && request.sdp.includes('a=ptime:40')).toBeTrue();
+			await receiver.signal(request);
+			const response = await answer;
+			expect(response.type === 'answer' && response.sdp.includes('a=ptime:40')).toBeTrue();
+			await caller.signal(response);
+			expect(caller['pc'].signalingState).toBe('stable');
+		} finally {
+			caller.destroy();
+			receiver.destroy();
+			await context.close();
+		}
+	});
+
 	it('ignores a repeated answer after the handshake has reached the stable state', async () => {
 		const stream = new MediaStream();
 		const caller = new PeerConnection({ initiator: true, stream, config: {} });

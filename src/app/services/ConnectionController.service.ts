@@ -17,7 +17,6 @@ import { environment } from '../../environments/environment';
 
 type VoiceSocket = Socket<ServerEvents, ClientEvents>;
 const ICE_DISCONNECT_TIMEOUT_MS = 12000;
-const PEER_CONNECT_TIMEOUT_MS = 30000;
 const PEER_RETRY_DELAY_MS = 1000;
 const MAX_PEER_RETRY_DELAY_MS = 15000;
 
@@ -72,9 +71,9 @@ export class ConnectionController implements IConnectionController {
 	private peerConnectionIds = new Map<string, string>();
 	private peerOffers = new Map<string, string>();
 	private iceDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	private peerConnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private peerRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private peerRetryAttempts = new Map<string, number>();
+	private relayPacketTimeMs?: ClientPeerConfig['relayPacketTimeMs'];
 	private iceConfig: RTCConfiguration = DEFAULT_ICE_CONFIG;
 
 	amongusUsername: string;
@@ -185,7 +184,6 @@ export class ConnectionController implements IConnectionController {
 
 	private destroyPeer(socketId: string): void {
 		this.clearPeerTimer(this.iceDisconnectTimers, socketId);
-		this.clearPeerTimer(this.peerConnectTimers, socketId);
 		this.clearPeerTimer(this.peerRetryTimers, socketId);
 		this.peerConnectionIds.delete(socketId);
 		this.peerOffers.delete(socketId);
@@ -304,6 +302,7 @@ export class ConnectionController implements IConnectionController {
 			console.warn('Ignoring malformed peer configuration.', validateClientPeerConfig.errors);
 			return;
 		}
+		this.relayPacketTimeMs = config.forceRelayOnly ? config.relayPacketTimeMs : undefined;
 		this.iceConfig = {
 			iceTransportPolicy: config.forceRelayOnly ? 'relay' : 'all',
 			iceServers: config.iceServers,
@@ -333,20 +332,17 @@ export class ConnectionController implements IConnectionController {
 		this.setClients({ ...clients, [socketId]: client });
 
 		const connection = new PeerConnection({
+			relayPacketTimeMs: this.relayPacketTimeMs,
+			retrying: this.peerRetryAttempts.has(socketId),
 			stream: this.audioController.stream,
 			initiator,
 			config: this.peerConfig(),
 		});
 		this.peers.set(socketId, connection);
 		if (connectionId !== undefined) this.peerConnectionIds.set(socketId, connectionId);
-		this.peerConnectTimers.set(
-			socketId,
-			setTimeout(() => this.retryPeer(socketId, connection, 'connection timed out'), PEER_CONNECT_TIMEOUT_MS)
-		);
 
 		connection.on('connect', () => {
 			if (this.peers.get(socketId) !== connection) return;
-			this.clearPeerTimer(this.peerConnectTimers, socketId);
 			this.clearPeerTimer(this.iceDisconnectTimers, socketId);
 			this.peerRetryAttempts.delete(socketId);
 		});
@@ -472,6 +468,7 @@ export class ConnectionController implements IConnectionController {
 			this.setClients({});
 		});
 
+		this.relayPacketTimeMs = undefined;
 		this.iceConfig = DEFAULT_ICE_CONFIG;
 		socket.on('clientPeerConfig', (config: ClientPeerConfig) => {
 			if (this.socketIOClient === socket && socket.connected) this.applyPeerConfig(config);

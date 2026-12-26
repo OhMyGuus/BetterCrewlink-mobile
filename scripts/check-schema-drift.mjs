@@ -206,8 +206,8 @@ function checkObjectDeepEqual(label, desktopBlockText, mobileBlockText) {
 	);
 	checkFieldsExact(
 		'ClientPeerConfig',
-		fieldNames(extractBlock(desktopSrc, /export interface ClientPeerConfig/)),
-		fieldNames(extractBlock(mobileSrc, /export interface ClientPeerConfig/))
+		fieldNames(extractBlock(desktopFile('src/common/protocol/events.ts'), /interface PeerConfig/)),
+		fieldNames(extractBlock(mobileFile('src/app/common/protocol/events.ts'), /interface PeerConfig/))
 	);
 }
 

@@ -41,10 +41,7 @@ export const defaultLobbySettings: ILobbySettings = {
 	publicLobby_language: 'en',
 };
 
-export interface ClientPeerConfig {
-	forceRelayOnly: boolean;
-	iceServers: RTCIceServer[];
-}
+export type { PeerConfig as ClientPeerConfig } from '../common/protocol/events';
 
 export const DEFAULT_ICE_CONFIG: RTCConfiguration = {
 	iceTransportPolicy: 'all',
