@@ -4,7 +4,14 @@ import { ILobbySettings } from '../common/ISettings';
 import { PlayerConnectionState, PlayerSetting } from './smallInterfaces';
 import { ConnectingStage, ConnectionController, ConnectionState } from './ConnectionController.service';
 import { MobileHostService } from './mobile-host.service';
+import { readLobbySettings } from '../common/readLobbySettings';
 import { SettingsService } from './settings.service';
+import { defaultLobbySettings } from '../voice/types';
+import { voiceRange } from '../voice/voiceRange';
+import { initialPhase, nextPhase } from '../voice/voicePhase';
+
+const lobbyFields = Object.keys(defaultLobbySettings) as (keyof ILobbySettings)[];
+const maxGraceSeconds = 10;
 
 const radioOnAudio = new Audio('assets/sounds/radio_on.wav');
 radioOnAudio.volume = 0.02;
@@ -38,7 +45,10 @@ export function normalizeUsername(name: string): string {
 		.toLowerCase();
 }
 
-export function matchLocalPlayer(players: Player[], username: string): { player: Player | undefined; ambiguous: boolean } {
+export function matchLocalPlayer(
+	players: Player[],
+	username: string
+): { player: Player | undefined; ambiguous: boolean } {
 	const target = normalizeUsername(username);
 	const matches = players.filter((candidate) => normalizeUsername(candidate.name) === target);
 	return { player: matches[0], ambiguous: matches.length > 1 };
@@ -69,22 +79,28 @@ export class VoiceController {
 	private impostorRadioClientId = -1;
 	private impostorRadioPressed = false;
 	private radioTransmitting = false;
+	private phase = initialPhase();
 
 	constructor(
 		private connectionController: ConnectionController,
 		private mobileHostService: MobileHostService,
 		private settingsService: SettingsService
 	) {
-		this.connectionController.events.on('hostUpdate', (state: AmongUsState, lobbySettings: ILobbySettings | undefined) => {
-			try {
-				this.onLobbySettingsChange(lobbySettings);
-				this.onGameState(state);
-			} catch (e) {
-				console.error('ERROR:', e);
-				this.connectionController.error = e.message;
-				this.connectionController.connectionState = ConnectionState.error;
+		this.connectionController.events.on(
+			'hostUpdate',
+			(state: AmongUsState, lobbySettings: ILobbySettings | undefined) => {
+				try {
+					this.onLobbySettingsChange(lobbySettings);
+					this.onGameState(state);
+				} catch (e) {
+					this.suspendVoice();
+					console.error('ERROR:', e);
+					this.connectionController.error = e.message;
+					this.connectionController.connectionState = ConnectionState.error;
+				}
 			}
-		});
+		);
+		this.connectionController.events.on('hostStale', () => this.suspendVoice());
 		this.connectionController.events.on('peerData', (socketId: string, data: Record<string, unknown>) => {
 			this.onPeerData(socketId, data);
 		});
@@ -108,6 +124,7 @@ export class VoiceController {
 
 	/** Resets impostor-radio state; call on disconnect. */
 	public reset(): void {
+		this.phase = initialPhase();
 		this.playerStates.clear();
 		this.impostorRadioClientId = -1;
 		this.impostorRadioPressed = false;
@@ -116,38 +133,33 @@ export class VoiceController {
 	}
 
 	private onLobbySettingsChange(settings: ILobbySettings | undefined): void {
-		if (!settings) {
-			// Desktop 3.2.0 sent this payload under `activeLobbySettings` instead of
-			// `lobbySettings`, so a 3.2.0 host's gameState frames carry no lobby settings at all
-			// here. Keep whatever defaults/last-known settings are already in place instead of
-			// treating a missing payload as fatal - lobby-setting-driven audio degrades to
-			// defaults, but distance/dead/vent audio from onGameState still works.
-			return;
-		}
-		const lobbySettings = this.connectionController.lobbySettings;
-		let changed = false;
-
-		Object.keys(lobbySettings).forEach((field: string) => {
-			if (field in settings) {
-				if (lobbySettings[field] !== settings[field]) {
-					changed = true;
-					lobbySettings[field] = settings[field];
-				}
-			}
-		});
-		if (changed) {
-			this.connectionController.audioController.setMaxDistance(lobbySettings.maxDistance);
-		}
+		if (!settings) return;
+		const current = this.connectionController.lobbySettings;
+		// A complete frame from another host may omit optional rules.
+		if (!lobbyFields.some((key) => current[key] !== (settings[key] ?? defaultLobbySettings[key]))) return;
+		const next = { ...defaultLobbySettings, ...settings };
+		next.gracePeriod = Number.isFinite(next.gracePeriod) ? Math.min(maxGraceSeconds, Math.max(0, next.gracePeriod)) : 0;
+		if (!Number.isFinite(next.maxDistance) || next.maxDistance <= 0)
+			next.maxDistance = defaultLobbySettings.maxDistance;
+		this.connectionController.lobbySettings = next;
 	}
 
-	private muteAll(): void {
-		this.connectionController.audioController.silenceAllPeers();
+	private suspendVoice(): void {
+		const controller = this.connectionController;
+		controller.audioController.setAwaitingGameState(true);
+		controller.audioController.silenceAllPeers();
+		this.applyImpostorRadio(false);
+		this.reset();
+		controller.currentGameState = undefined;
+		controller.oldGameState = undefined;
+		controller.events.emit('onChange');
 	}
 
 	private onGameState(state: AmongUsState): void {
 		const connectionController = this.connectionController;
 		connectionController.oldGameState = connectionController.currentGameState;
 		connectionController.currentGameState = state;
+		this.phase = nextPhase(this.phase, state.gameState, connectionController.lobbySettings, Date.now());
 
 		const { player: newLocalPlayer, ambiguous } = matchLocalPlayer(state.players, connectionController.amongusUsername);
 		if (ambiguous) {
@@ -157,10 +169,11 @@ export class VoiceController {
 		}
 
 		connectionController.updateConnectingStage(ConnectingStage.WaitingForGameData);
-		if (!newLocalPlayer) {
-			this.muteAll(); // if localplayer not found mute all players in lobby.
+		if (!newLocalPlayer || newLocalPlayer.disconnected) {
+			this.suspendVoice();
 			return;
 		}
+		connectionController.audioController.setAwaitingGameState(false);
 		connectionController.updateConnectingStage(ConnectingStage.waitingForYouToJoin);
 
 		if (
@@ -222,13 +235,10 @@ export class VoiceController {
 
 	private updateMaxDistance(state: AmongUsState, myPlayer: Player): void {
 		const lobbySettings = this.connectionController.lobbySettings;
-		let maxDistance = lobbySettings.visionHearing
-			? myPlayer.isImpostor
-				? lobbySettings.maxDistance
-				: state.lightRadius + 0.5
-			: lobbySettings.maxDistance;
-		if (maxDistance <= 0.6) maxDistance = 1;
-		this.connectionController.audioController.setMaxDistance(maxDistance);
+		// Only the desktop host's own view has a measured radius.
+		const radius = !myPlayer.isLocal && lobbySettings.visionMultiplier > 0 ? -1 : state.lightRadius;
+		const range = voiceRange(lobbySettings, state.gameState, radius, myPlayer.isImpostor);
+		this.connectionController.audioController.setMaxDistance(range.distance, range.exact);
 	}
 
 	private computeLatchedDead(current: boolean, isNowDead: boolean, myPlayer: Player): boolean {
@@ -253,6 +263,7 @@ export class VoiceController {
 		const playerSocketIds = this.connectionController.playerSocketIds;
 		const audioController = this.connectionController.audioController;
 		const handledPeerIds: string[] = [];
+		const inGracePeriod = this.phase.gracePeriodEndsAt > Date.now();
 
 		for (const player of state.players) {
 			if (player.clientId === myPlayer.clientId) continue;
@@ -273,7 +284,8 @@ export class VoiceController {
 				lobbySettings,
 				myPlayer,
 				player,
-				this.impostorRadioClientId
+				this.impostorRadioClientId,
+				inGracePeriod
 			);
 			if (endGain === null) {
 				endGain = 0;
@@ -432,7 +444,7 @@ export class VoiceController {
 			const state = this.connectionController.currentGameState;
 			const senderClientId = this.connectionController.getClient(socketId)?.clientId;
 			if (!state || senderClientId === undefined || senderClientId !== state.hostId) return;
-			this.onLobbySettingsChange(data as unknown as ILobbySettings);
+			this.onLobbySettingsChange(readLobbySettings(data, defaultLobbySettings));
 		}
 	}
 }
