@@ -33,6 +33,7 @@ export const defaultLobbySettings: ILobbySettings = {
 	meetingGhostOnly: false,
 	ghostsCanTalkIngame: false,
 	gracePeriod: 0,
+	voiceDisguise: 0,
 	visionHearing: false,
 	visionMultiplier: 0,
 	publicLobby_on: false,

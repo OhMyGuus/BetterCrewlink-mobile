@@ -5,6 +5,7 @@ import { IDeviceInfo } from './smallInterfaces';
 import { ConnectingStage, ConnectionController } from './ConnectionController.service';
 import { SettingsService } from './settings.service';
 import { calculateVoiceAudio } from '../voice/spatialAudio';
+import { disguiseStrength, VoiceEffects } from '../voice/voiceEffects';
 import { connectMixLimiter } from '../voice/mixLimiter';
 import { PeerAudioNodes } from '../voice/types';
 import VAD from './vad';
@@ -38,7 +39,9 @@ export default class AudioController {
 	permissionRequested: boolean;
 	audioMuted: boolean;
 	microphoneMuted: boolean;
-	localTalking: boolean;
+	localTalking = false;
+	private speechDetected = false;
+	private voiceDisguised = false;
 	/** True while the local player is holding down impostor radio; overrides mic mute, matching desktop. */
 	radioTransmitting = false;
 	public events: EventEmitterO = new EventEmitterO();
@@ -53,6 +56,7 @@ export default class AudioController {
 	private masterElement?: HTMLAudioElement;
 	private useContextSink = false;
 	private ghostReverb?: ConvolverNode;
+	private readonly effects = new VoiceEffects();
 	private exactRange = false;
 	private peers = new Map<string, PeerAudioNodes>();
 	// Input chain (desktop's createInputChain): raw mic stream -> optional microphoneGain ->
@@ -116,9 +120,8 @@ export default class AudioController {
 						this.microphoneGain.gain.value = current.microphoneGainEnabled ? current.microphoneGain / 100 : 1;
 					}
 				}
-				this.localTalking = true;
-				this.events.emit('local_talk', true);
-				this.connectionController?.socketIOClient?.emit('VAD', true);
+				this.speechDetected = true;
+				this.syncTalking();
 			},
 			onVoiceStop: () => {
 				if (this.microphoneGain) {
@@ -127,9 +130,8 @@ export default class AudioController {
 						this.microphoneGain.gain.value = 0;
 					}
 				}
-				this.localTalking = false;
-				this.events.emit('local_talk', false);
-				this.connectionController?.socketIOClient?.emit('VAD', false);
+				this.speechDetected = false;
+				this.syncTalking();
 			},
 			stereo: false,
 		});
@@ -184,10 +186,25 @@ export default class AudioController {
 		this.applyTrackEnabled();
 	}
 
+	setVoiceDisguised(disguised: boolean): void {
+		if (this.voiceDisguised === disguised) return;
+		this.voiceDisguised = disguised;
+		this.syncTalking();
+	}
+
+	private syncTalking(): void {
+		const talking = this.speechDetected && !this.voiceDisguised && !!this.stream?.getAudioTracks()[0]?.enabled;
+		if (talking === this.localTalking) return;
+		this.localTalking = talking;
+		this.events.emit('local_talk', talking);
+		this.connectionController?.socketIOClient?.emit('VAD', talking);
+	}
+
 	private applyTrackEnabled(): void {
 		const track = this.stream?.getAudioTracks()[0];
 		if (!track) return;
 		track.enabled = !this.awaitingGameState && (this.radioTransmitting || (!this.microphoneMuted && !this.audioMuted));
+		this.syncTalking();
 	}
 
 	private ensureOutputBus() {
@@ -324,6 +341,7 @@ export default class AudioController {
 		const peer = this.peers.get(peerId);
 		if (!peer) return;
 		this.peers.delete(peerId);
+		this.effects.remove(peer);
 
 		this.teardownAudioElement(peer.dummyAudioElement);
 		peer.source.disconnect();
@@ -406,7 +424,13 @@ export default class AudioController {
 
 		const wantReverb = result.reverb === null ? peer.reverbConnected : result.reverb;
 		const wantMuffle = result.muffle === null ? peer.muffleConnected : result.muffle !== false;
-		rebuildEffectChain(peer, destination, wantReverb ? this.ghostReverb : undefined, wantMuffle);
+		this.effects.route(
+			peer,
+			destination,
+			wantReverb ? this.ghostReverb : undefined,
+			wantMuffle,
+			result.gain > 0 ? disguiseStrength(state.gameState, other, activeLobbySettings.voiceDisguise) : 0
+		);
 
 		if (result.panPosition) {
 			const [x, y] = result.panPosition;
@@ -426,6 +450,8 @@ export default class AudioController {
 		this.captureGeneration++;
 		this.awaitingGameState = false;
 		this.radioTransmitting = false;
+		this.speechDetected = false;
+		this.voiceDisguised = false;
 		this.localTalking = false;
 		this.audioListener?.destroy();
 		this.audioListener = undefined;
@@ -476,27 +502,4 @@ export default class AudioController {
 				};
 			});
 	}
-}
-
-function rebuildEffectChain(
-	peer: PeerAudioNodes,
-	destination: AudioNode,
-	reverb: ConvolverNode | undefined,
-	wantMuffle: boolean
-): void {
-	const useReverb = !!reverb;
-	if (peer.reverbConnected === useReverb && peer.muffleConnected === wantMuffle) return;
-
-	peer.gain.disconnect();
-	peer.muffle.disconnect();
-
-	const chain: AudioNode[] = [peer.gain];
-	if (wantMuffle) chain.push(peer.muffle);
-	chain.push(reverb ?? destination);
-
-	for (let index = 0; index < chain.length - 1; index++) {
-		chain[index].connect(chain[index + 1]);
-	}
-	peer.reverbConnected = useReverb;
-	peer.muffleConnected = wantMuffle;
 }

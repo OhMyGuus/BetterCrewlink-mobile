@@ -16,6 +16,7 @@ export interface ILobbySettings extends VoiceRules {
 	meetingGhostOnly: boolean;
 	ghostsCanTalkIngame: boolean;
 	gracePeriod: number;
+	voiceDisguise: number;
 	hearThroughCameras: boolean;
 	wallsBlockAudio: boolean;
 	muffleClosedDoors: boolean;

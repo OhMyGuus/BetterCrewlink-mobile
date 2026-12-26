@@ -91,10 +91,14 @@ export class LobbySettingsComponent implements OnInit, OnDestroy {
 			{ label: 'Impostor ghosts hear', value: rules.impostorGhostHear },
 			{ label: 'Impostor ghosts speak to', value: rules.impostorGhostTalk },
 			{ label: 'Ghosts hear', value: rules.ghostHearStatus },
-			{ label: 'Ghosts speak to', value: rules.ghostTalkStatus === 'default' ? 'Dead players and haunting' : rules.ghostTalkStatus },
+			{
+				label: 'Ghosts speak to',
+				value: rules.ghostTalkStatus === 'default' ? 'Dead players and haunting' : rules.ghostTalkStatus,
+			},
 			{ label: 'Impostor channel', value: channel[rules.impostorChannel] },
 			{ label: 'Vent filter for listeners', value: rules.ventFilter },
 			{ label: 'Grace period', value: (rules.gracePeriod ?? 0) + ' s' },
+			{ label: 'Voice disguise strength', value: (rules.voiceDisguise ?? 0) + '%' },
 		];
 	}
 

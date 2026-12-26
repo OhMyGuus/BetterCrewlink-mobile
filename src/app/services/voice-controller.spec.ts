@@ -482,6 +482,97 @@ describe('VoiceController getRenderablePlayers', () => {
 		expect(range).toHaveBeenCalledWith(4, false);
 	});
 
+	it('filters meetings locally without bypassing host rules and clears the filter on revival or host loss', () => {
+		const crew = makePlayer({ id: 2, clientId: 2, name: 'Crew' });
+		const ghost = makePlayer({ id: 3, clientId: 3, name: 'Ghost', isDead: true });
+		const { connectionController, voiceController, me } = setup(
+			[crew, ghost],
+			{
+				crew: { playerId: 2, clientId: 2 },
+				ghost: { playerId: 3, clientId: 3 },
+			},
+			{ isDead: true }
+		);
+		connectionController.amongusUsername = me.name;
+		const audio = connectionController.audioController;
+		spyOn(audio, 'hasPeer').and.returnValue(true);
+		const allowed = spyOn(audio, 'applyVoiceAudio').and.returnValue(1);
+		const gains = new Map<string, number>();
+		spyOn(audio, 'setPeerGain').and.callFake((id, gain) => {
+			gains.set(id, gain);
+		});
+		const update = () =>
+			connectionController.events.emit(
+				'hostUpdate',
+				makeState({ gameState: GameState.DISCUSSION, players: [me, crew, ghost] }),
+				defaultLobbySettings
+			);
+		update();
+		expect([...gains.values()]).toEqual([1, 1]);
+		voiceController.cycleListeningMode();
+		expect([...gains.values()]).toEqual([1, 0]);
+		voiceController.cycleListeningMode();
+		expect([...gains.values()]).toEqual([0, 1]);
+		allowed.and.returnValue(0);
+		voiceController.cycleListeningMode();
+		expect([...gains.values()]).toEqual([0, 0]);
+		voiceController.cycleListeningMode();
+		me.isDead = false;
+		update();
+		voiceController.cycleListeningMode();
+		expect(voiceController.listeningMode).toBe('all');
+		me.isDead = true;
+		update();
+		voiceController.cycleListeningMode();
+		expect(voiceController.listeningMode).toBe('living');
+		connectionController.events.emit('hostStale');
+		expect(voiceController.listeningMode).toBe('all');
+		expect(voiceController.canFilter).toBeFalse();
+	});
+
+	it('withdraws speaking indicators during a disguise, local filtering and host loss', () => {
+		const other = makePlayer({ id: 2, clientId: 2, name: 'Crew', colorId: 3, shiftedColor: -1 });
+		const { connectionController, voiceController, me } = setup(
+			[other],
+			{
+				crew: { playerId: 2, clientId: 2 },
+			},
+			{ isDead: true }
+		);
+		connectionController.amongusUsername = me.name;
+		const audio = connectionController.audioController;
+		spyOn(audio, 'hasPeer').and.returnValue(true);
+		spyOn(audio, 'applyVoiceAudio').and.returnValue(1);
+		const visible = jasmine.createSpy('overlay');
+		connectionController.events.on('visible_talk', visible);
+		const update = () =>
+			connectionController.events.emit('hostUpdate', makeState({ gameState: GameState.TASKS, players: [me, other] }), {
+				...defaultLobbySettings,
+				voiceDisguise: 80,
+			});
+		update();
+		connectionController.events.emit('player_talk', other.clientId, true);
+		expect(voiceController.getRenderablePlayers()[0].talking).toBeTrue();
+		other.shiftedColor = 0;
+		update();
+		expect(voiceController.getRenderablePlayers()[0].talking).toBeFalse();
+		other.shiftedColor = -1;
+		update();
+		voiceController.cycleListeningMode();
+		voiceController.cycleListeningMode();
+		expect(voiceController.getRenderablePlayers()[0].talking).toBeFalse();
+		voiceController.cycleListeningMode();
+		connectionController.events.emit('hostStale');
+		expect(visible.calls.allArgs()).toEqual([
+			[3, true],
+			[3, false],
+			[3, true],
+			[3, false],
+			[3, true],
+			[3, false],
+		]);
+	});
+
 	it('includes players with no voice client and flags them disconnected', () => {
 		const offline = makePlayer({ id: 2, clientId: 2, colorId: 5 });
 		const { voiceController } = setup([offline], {});

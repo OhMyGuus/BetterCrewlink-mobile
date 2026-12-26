@@ -288,21 +288,10 @@ export class GameHelperService {
 			}
 			console.log('Notification action done');
 		});
-		this.cManager.events.on('player_talk', async (clientId: number, talking: boolean) => {
-			if (!this.IsMobile) {
-				return;
-			}
-			setTimeout(
-				() => {
-					const player = this.cManager.getPlayer(clientId);
-					if (player && this.voiceController.isTalking(clientId) === talking) {
-						BetterCrewlinkNativeService.showTalking({
-							color: player.colorId,
-							talking,
-						});
-					}
-				},
-				talking ? 0 : 2000
+		this.cManager.events.on('visible_talk', (color: number, talking: boolean) => {
+			if (!this.IsMobile) return;
+			void BetterCrewlinkNativeService.showTalking({ color, talking }).catch((error) =>
+				console.warn('Unable to update speaker indicator', error)
 			);
 		});
 

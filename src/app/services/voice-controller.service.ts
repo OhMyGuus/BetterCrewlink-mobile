@@ -9,6 +9,8 @@ import { SettingsService } from './settings.service';
 import { defaultLobbySettings } from '../voice/types';
 import { voiceRange } from '../voice/voiceRange';
 import { initialPhase, nextPhase } from '../voice/voicePhase';
+import { disguiseStrength } from '../voice/voiceEffects';
+import { canFilterVoices, filteredOut, nextListeningMode, type ListeningMode } from '../voice/listening';
 
 const lobbyFields = Object.keys(defaultLobbySettings) as (keyof ILobbySettings)[];
 const maxGraceSeconds = 10;
@@ -20,6 +22,7 @@ radioOffAudio.volume = 0.09;
 
 interface VoicePlayerState {
 	talking: boolean;
+	visibleColor?: number;
 	audible: boolean;
 	/** Latched: once true during TASKS it stays true until the round returns to LOBBY/DISCUSSION. */
 	isDead: boolean;
@@ -80,6 +83,24 @@ export class VoiceController {
 	private impostorRadioPressed = false;
 	private radioTransmitting = false;
 	private phase = initialPhase();
+	private mode: ListeningMode = 'all';
+
+	get listeningMode(): ListeningMode {
+		return this.mode;
+	}
+
+	get canFilter(): boolean {
+		const { currentGameState, localPLayer } = this.connectionController;
+		return !!currentGameState && canFilterVoices(currentGameState.gameState, localPLayer);
+	}
+
+	cycleListeningMode(): void {
+		const { currentGameState, localPLayer } = this.connectionController;
+		if (!this.canFilter || !currentGameState || !localPLayer) return;
+		this.mode = nextListeningMode(this.mode);
+		this.updatePeerAudio(currentGameState, localPLayer);
+		this.connectionController.events.emit('onChange');
+	}
 
 	constructor(
 		private connectionController: ConnectionController,
@@ -105,7 +126,11 @@ export class VoiceController {
 			this.onPeerData(socketId, data);
 		});
 		this.connectionController.events.on('player_talk', (clientId: number, talking: boolean) => {
-			this.getOrCreatePlayerState(clientId).talking = talking;
+			const player = this.connectionController.getPlayer(clientId);
+			if (!player) return;
+			const state = this.getOrCreatePlayerState(clientId);
+			state.talking = talking;
+			this.updateIndicator(state, player);
 		});
 	}
 
@@ -118,13 +143,28 @@ export class VoiceController {
 		return state;
 	}
 
-	public isTalking(clientId: number): boolean {
-		return this.playerStates.get(clientId)?.talking ?? false;
+	private updateIndicator(state: VoicePlayerState, player?: Player): void {
+		const { currentGameState, lobbySettings } = this.connectionController;
+		const show =
+			state.talking &&
+			state.audible &&
+			player &&
+			!player.disconnected &&
+			currentGameState &&
+			!disguiseStrength(currentGameState.gameState, player, lobbySettings.voiceDisguise);
+		const color = show ? player.colorId : undefined;
+		if (color === state.visibleColor) return;
+		if (state.visibleColor !== undefined)
+			this.connectionController.events.emit('visible_talk', state.visibleColor, false);
+		state.visibleColor = color;
+		if (color !== undefined) this.connectionController.events.emit('visible_talk', color, true);
 	}
 
 	/** Resets impostor-radio state; call on disconnect. */
 	public reset(): void {
+		this.mode = 'all';
 		this.phase = initialPhase();
+		for (const state of this.playerStates.values()) this.updateIndicator(state);
 		this.playerStates.clear();
 		this.impostorRadioClientId = -1;
 		this.impostorRadioPressed = false;
@@ -173,6 +213,9 @@ export class VoiceController {
 			this.suspendVoice();
 			return;
 		}
+		connectionController.audioController.setVoiceDisguised(
+			disguiseStrength(state.gameState, newLocalPlayer, connectionController.lobbySettings.voiceDisguise) > 0
+		);
 		connectionController.audioController.setAwaitingGameState(false);
 		connectionController.updateConnectingStage(ConnectingStage.waitingForYouToJoin);
 
@@ -193,6 +236,12 @@ export class VoiceController {
 			);
 		}
 
+		if (
+			!canFilterVoices(state.gameState, newLocalPlayer) ||
+			connectionController.oldGameState?.lobbyCode !== state.lobbyCode ||
+			connectionController.localPLayer?.clientId !== newLocalPlayer.clientId
+		)
+			this.mode = 'all';
 		connectionController.localPLayer = newLocalPlayer;
 
 		if (
@@ -264,6 +313,7 @@ export class VoiceController {
 		const audioController = this.connectionController.audioController;
 		const handledPeerIds: string[] = [];
 		const inGracePeriod = this.phase.gracePeriodEndsAt > Date.now();
+		for (const state of this.playerStates.values()) state.audible = false;
 
 		for (const player of state.players) {
 			if (player.clientId === myPlayer.clientId) continue;
@@ -290,8 +340,7 @@ export class VoiceController {
 			if (endGain === null) {
 				endGain = 0;
 			}
-			if (endGain > 0 && playerState.settings?.isMuted) {
-				// Per-player mute, mirroring desktop's updatePeerAudio (`playerConfigs[..].isMuted`).
+			if (playerState.settings?.isMuted || filteredOut(this.mode, player)) {
 				endGain = 0;
 			}
 			if (endGain > 0) {
@@ -305,7 +354,9 @@ export class VoiceController {
 			}
 			audioController.setPeerGain(peerId, endGain);
 			playerState.audible = endGain > 0;
+			this.updateIndicator(playerState, player);
 		}
+		for (const state of this.playerStates.values()) if (!state.audible) this.updateIndicator(state);
 		audioController.silencePeersExcept(handledPeerIds);
 	}
 
@@ -332,7 +383,7 @@ export class VoiceController {
 					player,
 					settings: playerState.settings,
 					isDead: playerState.isDead,
-					talking: playerState.talking,
+					talking: playerState.visibleColor !== undefined,
 					audible: playerState.audible,
 					connectionState: this.getPlayerConnectionState(player.clientId, playerSocketIds),
 				};
