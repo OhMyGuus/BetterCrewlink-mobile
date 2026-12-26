@@ -4,11 +4,18 @@ import { ISettings } from '../common/ISettings';
 import { Platform } from '@ionic/angular';
 import { Storage } from '@ionic/storage';
 import { linkedServer } from './server-link';
+import {
+	changeServer,
+	defaultVoiceServer,
+	readServerBook,
+	type ServerBook,
+	type ServerChange,
+} from '../common/serverBook';
 
 const DEFAULTSETTINGS: Omit<ISettings, 'playerSettings'> = {
 	gamecode: '',
 	voiceServerOption: VoiceServerOption.BETTERCREWLINK,
-	customVoiceServer: 'https://bettercrewl.ink',
+	customVoiceServer: defaultVoiceServer,
 	username: '',
 	selectedMicrophone: { id: 0, label: 'default', deviceId: 'default', kind: 'audioinput' },
 	selectedSpeaker: undefined,
@@ -40,7 +47,7 @@ const DEFAULTPLAYERSETTING: PlayerSetting = {
 export class SettingsService {
 	// Cloned per-instance (not shared off a module-level constant) - the map in particular must
 	// not be shared, or every SettingsService would silently alias the same player-settings store.
-	private settings: ISettings = { ...DEFAULTSETTINGS, playerSettings: new PlayerSettingsMap() };
+	private settings: ISettings = { ...DEFAULTSETTINGS, voiceServers: [], playerSettings: new PlayerSettingsMap() };
 	IsMobile: boolean;
 	loaded = false;
 	private loadPromise: Promise<void> | undefined;
@@ -94,20 +101,41 @@ export class SettingsService {
 		const server = linkedServer(query);
 		if (!server || server === this.getVoiceServer() || server !== this.customServer(server)) return;
 		if (!window.confirm('Switch voice server to ' + server + '? Only accept servers you trust.')) return;
-		this.settings.customVoiceServer = server;
-		this.settings.voiceServerOption = VoiceServerOption.CUSTOM;
-		void this.save();
+		this.useServerBook(readServerBook(server, this.serverBook().voiceServers));
 	}
 
 	private customServer(url: string) {
-		return !this.IsMobile && url.includes('//crewl.ink') ? 'https://ubuntu1.guus.info' : url;
+		if (typeof url !== 'string') return defaultVoiceServer;
+		return !this.IsMobile && /^https?:\/\/crewl\.ink(?::|\/|$)/i.test(url) ? 'https://ubuntu1.guus.info' : url;
+	}
+
+	serverBook(): ServerBook {
+		const active = this.getVoiceServer();
+		return readServerBook(active, this.settings.voiceServers);
+	}
+
+	changeServer(current: string, change: ServerChange): boolean {
+		const previous = this.serverBook();
+		if (previous.serverURL !== current) return false;
+		const next = changeServer(previous, change);
+		if (!next || next.serverURL !== this.customServer(next.serverURL)) return false;
+		this.useServerBook(next);
+		return true;
+	}
+
+	private useServerBook(book: ServerBook) {
+		this.settings.voiceServers = book.voiceServers;
+		this.settings.customVoiceServer = book.serverURL;
+		this.settings.voiceServerOption =
+			book.serverURL === defaultVoiceServer ? VoiceServerOption.BETTERCREWLINK : VoiceServerOption.CUSTOM;
+		void this.save();
 	}
 
 	getVoiceServer() {
 		switch (this.settings.voiceServerOption) {
 			case VoiceServerOption.ORIGINALCREWLINK:
 			case VoiceServerOption.BETTERCREWLINK:
-				return 'https://bettercrewl.ink';
+				return defaultVoiceServer;
 			case VoiceServerOption.CUSTOM:
 				return this.customServer(this.settings.customVoiceServer);
 		}
@@ -183,6 +211,10 @@ export class SettingsService {
 					}
 				}
 				this.settings.playerSettings = this.deserializePlayerSettings(loadedSettings.playerSettings);
+				const saved = Array.isArray(loadedSettings.voiceServers)
+					? loadedSettings.voiceServers
+					: [this.customServer(this.settings.customVoiceServer)];
+				this.settings.voiceServers = readServerBook(this.getVoiceServer(), saved).voiceServers;
 			}
 		} catch (error) {
 			console.warn('Failed to read stored settings; using defaults:', error);

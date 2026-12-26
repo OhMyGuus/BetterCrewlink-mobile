@@ -5,45 +5,64 @@
 				<ion-label fixed class="fixedLabel"> Connection Settings: </ion-label>
 			</ion-list-header>
 			<ion-item>
-				<ion-col size="5" class="settingLabelCol">
-					<ion-label>Voice server</ion-label>
-				</ion-col>
-				<ion-col size="7" class="settingInputCol">
-					<ion-select
-						text-wrap
-						[(ngModel)]="getSettings().voiceServerOption"
-						(ngModelChange)="browser.close()"
-						(ionChange)="onSettingsChange()"
-					>
-						<ion-select-option [value]="1">Better-Crewlink</ion-select-option>
-						<ion-select-option [value]="2">Custom server</ion-select-option>
-					</ion-select>
-				</ion-col>
+				<ion-label class="ion-text-wrap">Voice server<p>{{ settings.getVoiceServer() }}</p></ion-label>
+				@if (!editor) {
+					<ion-button slot="end" [disabled]="!settings.loaded" (click)="openServers()">Manage</ion-button>
+				}
 			</ion-item>
-			@if (getSettings().voiceServerOption === 2) {
+			@if (editor; as form) {
+				<ion-item>
+					<ion-select label="Saved servers" labelPlacement="stacked" [value]="form.original"
+						(ionChange)="form.select($event.detail.value)">
+						<ion-select-option value="">New server</ion-select-option>
+						@for (server of form.items; track server.url) {
+							<ion-select-option [value]="server.url">
+								{{ server.favorite ? '★ ' : '' }}{{ server.name ? server.name + ' · ' : '' }}{{ server.url }}
+							</ion-select-option>
+						}
+					</ion-select>
+				</ion-item>
+				<ion-item>
+					<ion-button (click)="form.select('')">New</ion-button>
+					<ion-button (click)="form.select(form.defaultUrl)">Default</ion-button>
+					<ion-button color="danger" [disabled]="!form.original || form.original === form.book.serverURL"
+						(click)="saveServer(true)">Remove</ion-button>
+				</ion-item>
+				<ion-item>
+					<ion-input label="Server name (optional)" labelPlacement="stacked" [(ngModel)]="form.entry.name"
+						[maxlength]="form.maxLength"></ion-input>
+				</ion-item>
+				<ion-item>
+					<ion-input type="url" label="Voice server URL" labelPlacement="stacked" [(ngModel)]="form.entry.url"
+						(ngModelChange)="form.cancel()" placeholder="https://voice.example.org"></ion-input>
+				</ion-item>
+				<ion-item>
+					<ion-checkbox labelPlacement="end" [(ngModel)]="form.entry.favorite">Favorite</ion-checkbox>
+					<ion-button slot="end" [disabled]="!form.valid || form.busy()" (click)="form.check()">Check connection</ion-button>
+				</ion-item>
 				<ion-item color="secondary">
-					<ion-col size="5" class="settingLabelCol">
-						<ion-label>Custom server</ion-label>
-					</ion-col>
-					<ion-col size="7">
-						<ion-input
-							[(ngModel)]="getSettings().customVoiceServer"
-							(ngModelChange)="browser.close()"
-							(ionChange)="onSettingsChange()"
-							placeholder="Voice server URL"
-						></ion-input>
-					</ion-col>
+					<ion-label class="ion-text-wrap" aria-live="polite">
+						@if (form.conflict) { Address already saved. Select the existing entry. }
+						@else if (!form.valid && form.entry.url) { Enter an HTTP or HTTPS origin without a path, query or login. }
+						@else { {{ form.notice() }} }
+						<p>Use only servers you trust. Switching servers disconnects voice chat.</p>
+					</ion-label>
+				</ion-item>
+				<ion-item>
+					<ion-button (click)="closeServers()">Cancel</ion-button>
+					<ion-button [disabled]="form.conflict || !form.valid" (click)="saveServer()">Save and use</ion-button>
 				</ion-item>
 			}
 			<ion-item color="secondary">
 				<ion-col size="5" class="settingLabelCol">
-					<ion-label>Ingame name</ion-label>
+					<ion-label class="ion-text-wrap">Among Us name</ion-label>
 				</ion-col>
 				<ion-col size="7">
 					<ion-input
 						[(ngModel)]="getSettings().username"
 						(ionChange)="onSettingsChange()"
-						placeholder="'Coochie Man'"
+						placeholder="Alex"
+						helperText="Match your name in Among Us exactly."
 					></ion-input>
 				</ion-col>
 			</ion-item>
@@ -65,7 +84,7 @@
 			</ion-item>
 			<ion-item color="secondary">
 				@if (browser.state() === 'closed') {
-					<ion-button [disabled]="!settings.loaded" (click)="browser.open()">Browse public lobbies</ion-button>
+					<ion-button [disabled]="!settings.loaded || !!editor" (click)="browser.open()">Browse public lobbies</ion-button>
 				} @else {
 					<ion-button (click)="browser.close()">Close list</ion-button>
 					@if (browser.state() === 'unavailable') {

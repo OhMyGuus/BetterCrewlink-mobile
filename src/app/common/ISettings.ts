@@ -1,5 +1,6 @@
 import type { IDeviceInfo, PlayerSettingsMap, VoiceServerOption } from '../services/smallInterfaces';
 import type { VoiceRules } from './voiceRules';
+import type { VoiceServer } from './serverBook';
 
 export interface ILobbySettings extends VoiceRules {
 	maxDistance: number;
@@ -35,6 +36,7 @@ export interface ILobbySettings extends VoiceRules {
 export interface ISettings {
 	voiceServerOption: VoiceServerOption;
 	customVoiceServer: string;
+	voiceServers?: VoiceServer[];
 	username: string;
 	gamecode: string;
 	selectedMicrophone: IDeviceInfo;

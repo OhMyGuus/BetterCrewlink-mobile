@@ -2,6 +2,7 @@
 // load-bearing storage-migration logic and have no public seam.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { SettingsService } from './settings.service';
+import { defaultVoiceServer, newServer } from '../common/serverBook';
 import { PlayerSettingsMap, VoiceServerOption } from './smallInterfaces';
 
 function makeStorage(initialValue?: unknown) {
@@ -16,6 +17,45 @@ function makeStorage(initialValue?: unknown) {
 const platform = { is: () => false } as any;
 
 describe('SettingsService', () => {
+	describe('saved voice servers', () => {
+		it('keeps an inactive custom server through migration, edits, selection and reload', async () => {
+			const storage = makeStorage({ customVoiceServer: 'https://PRIVATE.example/' });
+			const service = new SettingsService(storage as any, platform);
+			await service.load();
+			expect(service.getVoiceServer()).toBe(defaultVoiceServer);
+			const old = service.serverBook().voiceServers[1];
+			expect(old.url).toBe('https://private.example');
+			const entry = { ...old, name: 'Group', favorite: true };
+			expect(service.changeServer(defaultVoiceServer, { action: 'use', original: old.url, entry })).toBeTrue();
+			expect(service.getVoiceServer()).toBe(entry.url);
+			expect(service.changeServer(entry.url, { action: 'remove', original: entry.url })).toBeFalse();
+			await service.save();
+			const reloaded = new SettingsService(makeStorage(storage.set.calls.mostRecent().args[1]) as any, platform);
+			await reloaded.load();
+			expect(reloaded.serverBook().voiceServers[0]).toEqual(entry);
+			expect(reloaded.changeServer(entry.url, { action: 'remove', original: defaultVoiceServer })).toBeTrue();
+			expect(reloaded.serverBook().voiceServers).toEqual([entry]);
+		});
+
+		it('keeps link confirmations authoritative over stale forms and refuses duplicate origins', async () => {
+			const service = new SettingsService(makeStorage() as any, platform);
+			await service.load();
+			const duplicate = newServer('https://BETTERCREWL.INK:443/');
+			expect(service.changeServer(defaultVoiceServer, { action: 'use', original: '', entry: duplicate })).toBeFalse();
+			spyOn(window, 'confirm').and.returnValue(true);
+			service.confirmServerLink('?server=https%3A%2F%2Fgroup.example');
+			expect(
+				service.changeServer(defaultVoiceServer, {
+					action: 'use',
+					original: '',
+					entry: newServer('https://stale.example'),
+				})
+			).toBeFalse();
+			expect(service.getVoiceServer()).toBe('https://group.example');
+			expect(service.serverBook().voiceServers.length).toBe(2);
+		});
+	});
+
 	describe('voice server links', () => {
 		const query = '?server=https%3A%2F%2FVoice.example%3A8443%2F';
 
@@ -36,7 +76,10 @@ describe('SettingsService', () => {
 		});
 
 		it('preserves the stored server when the user declines', async () => {
-			const storage = makeStorage({ voiceServerOption: VoiceServerOption.CUSTOM, customVoiceServer: 'https://old.example' });
+			const storage = makeStorage({
+				voiceServerOption: VoiceServerOption.CUSTOM,
+				customVoiceServer: 'https://old.example',
+			});
 			const service = new SettingsService(storage as any, platform);
 			await service.load();
 			const confirm = spyOn(window, 'confirm').and.returnValue(false);
