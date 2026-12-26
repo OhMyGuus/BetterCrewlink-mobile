@@ -2,5 +2,9 @@
 	{
 		"pkg": "bcl-mobile-overlay",
 		"classpath": "io.bettercrewlink.plugin.BetterCrewlinkNativeServicePlugin"
+	},
+	{
+		"pkg": "@capacitor/android",
+		"classpath": "com.getcapacitor.cordova.CordovaPlugin"
 	}
 ]
