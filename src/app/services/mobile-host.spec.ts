@@ -128,6 +128,25 @@ describe('MobileHostService', () => {
 		}
 	});
 
+	it('fails over when the game host beacons without frames and ignores its beacons during cooldown', () => {
+		jasmine.clock().install();
+		jasmine.clock().mockDate();
+		try {
+			const { connectionController } = makeReady();
+			const stale = jasmine.createSpy('hostStale');
+			connectionController.events.on('hostStale', stale);
+			emitBeacon(connectionController, 'host-a', { isHostingMobile: true, isGameHost: true });
+			emitBeacon(connectionController, 'host-b', { isHostingMobile: true, isGameHost: false });
+			jasmine.clock().tick(2000);
+			expect(stale).toHaveBeenCalledTimes(1);
+			expect(connectionController.currentHost).toBe('host-b');
+			emitBeacon(connectionController, 'host-a', { isHostingMobile: true, isGameHost: true });
+			expect(connectionController.currentHost).toBe('host-b');
+		} finally {
+			jasmine.clock().uninstall();
+		}
+	});
+
 	it('resets all host state when a new connect() attempt begins', () => {
 		const { connectionController, mobileHostService } = makeReady();
 		emitBeacon(connectionController, 'host-a', { isHostingMobile: true, isGameHost: false });

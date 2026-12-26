@@ -7,6 +7,7 @@ import { ConnectionController, ConnectionState } from './ConnectionController.se
 import { Client } from './smallInterfaces';
 import PeerConnection from '../lib/PeerConnection';
 import { SettingsService } from './settings.service';
+import { DEFAULT_ICE_CONFIG, DEFAULT_ICE_CONFIG_TURN } from '../voice/types';
 import { environment } from '../../environments/environment';
 
 /** A stream that satisfies PeerConnection's constructor without touching getUserMedia/mic permissions. */
@@ -38,6 +39,85 @@ function makeReadyController(): ConnectionController {
 }
 
 describe('ConnectionController peer reliability', () => {
+	it('only advances the heartbeat for playable frames from the selected host across a migration', () => {
+		const controller = makeReadyController();
+		const updates = jasmine.createSpy('hostUpdate');
+		controller.events.on('hostUpdate', updates);
+		const player = {
+			id: 1,
+			clientId: 7,
+			name: 'Crew',
+			x: 2,
+			y: 3,
+			isDead: false,
+			disconnected: false,
+			isImpostor: false,
+			inVent: false,
+		};
+		const gameState = { lobbyCode: 'ABCD', hostId: 7, gameState: 2, players: [player] };
+		const frame = { protocolVersion: 1, gameState, lobbySettings: { maxDistance: 4 } };
+		controller.currentHost = 'peer1';
+		controller['handleSignal']({ from: 'peer1', data: { gameState } });
+		expect(updates).toHaveBeenCalledTimes(1);
+		expect(updates.calls.first().args[0].players[0]).toEqual(
+			jasmine.objectContaining({ colorId: 0, x: 2, objectPtr: 0 })
+		);
+		controller.currentHost = 'peer2';
+		controller.lastPing = 1;
+		controller['handleSignal']({ from: 'peer1', data: frame });
+		for (const data of [
+			{ ...frame, protocolVersion: 2 },
+			{ ...frame, gameState: { ...gameState, lobbyCode: 'ABCE' } },
+			{ ...frame, gameState: { ...gameState, hostId: undefined } },
+			{ ...frame, gameState: { ...gameState, players: [{ ...player, x: undefined }] } },
+		])
+			controller['handleSignal']({ from: 'peer2', data });
+		expect(controller.lastPing).toBe(1);
+		expect(updates).toHaveBeenCalledTimes(1);
+		controller['handleSignal']({ from: 'peer2', data: frame });
+		expect(controller.lastPing).toBeGreaterThan(1);
+		expect(updates).toHaveBeenCalledTimes(2);
+		expect(updates.calls.mostRecent().args[1].maxDistance).toBe(4);
+	});
+	describe('relay policy', () => {
+		const relay = { urls: ['turns:relay.example:5349'], username: 'test', credential: 'test' };
+
+		for (const iceServers of [
+			[],
+			[{ urls: 'stun:stun.example:3478' }],
+			[{ urls: 'invalid' }],
+			[{ urls: 'turn:relay.example:3478' }],
+		]) {
+			it('disconnects when a relay is mandatory but unusable with ' + JSON.stringify(iceServers), () => {
+				const controller = makeReadyController();
+				const disconnect = jasmine.createSpy('disconnect');
+				controller.socketIOClient.disconnect = disconnect;
+				controller['applyPeerConfig']({ forceRelayOnly: true, iceServers });
+				expect(disconnect).toHaveBeenCalledTimes(1);
+				expect(controller.connectionState).toBe(ConnectionState.error);
+				expect(controller.error).toContain('TURN');
+				expect(controller.audioController.stream).toBeUndefined();
+			});
+		}
+
+		for (const forceRelayOnly of [true, false]) {
+			it('keeps the host TURN server with NAT fix and forceRelayOnly=' + forceRelayOnly, () => {
+				const controller = makeReadyController();
+				controller['applyPeerConfig']({ forceRelayOnly, iceServers: [relay] });
+				expect(controller['peerConfig']().iceTransportPolicy).toBe(forceRelayOnly ? 'relay' : 'all');
+				controller.natFix = true;
+				expect(controller['peerConfig']()).toEqual({ iceTransportPolicy: 'relay', iceServers: [relay] });
+			});
+		}
+
+		it('uses the default TURN fallback only when NAT fix needs it and the server allows direct connections', () => {
+			const controller = makeReadyController();
+			expect(controller['peerConfig']()).toEqual(DEFAULT_ICE_CONFIG);
+			controller.natFix = true;
+			expect(controller['peerConfig']()).toEqual(DEFAULT_ICE_CONFIG_TURN);
+		});
+	});
+
 	describe('canReconnectPeer', () => {
 		it('is false before a connection attempt, mic stream, socket and gamecode are all in place', () => {
 			const controller = new ConnectionController({} as SettingsService);
