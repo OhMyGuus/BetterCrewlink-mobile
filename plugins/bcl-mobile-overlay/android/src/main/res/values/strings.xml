@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bcl_refresh">Refresh voice connection</string>
+    <string name="bcl_microphone">Toggle microphone</string>
+    <string name="bcl_audio">Toggle audio</string>
+</resources>

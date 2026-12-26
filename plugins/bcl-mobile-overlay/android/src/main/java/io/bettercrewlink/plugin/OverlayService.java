@@ -1,22 +1,17 @@
 package io.bettercrewlink.plugin;
 
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
-import android.content.res.Resources;
 import android.graphics.PixelFormat;
-import android.os.Build;
-import android.os.Handler;
+import android.os.Binder;
 import android.os.IBinder;
-import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.GestureDetector;
 import android.view.Gravity;
-import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -24,18 +19,23 @@ import android.widget.LinearLayout;
 import java.util.ArrayList;
 import java.util.List;
 
-import io.bettercrewlink.plugin.R;
-
 public class OverlayService extends Service {
 
     private WindowManager windowManager;
-    private View iconsContainerView;
-    private static List<ImageView> imageViews = new ArrayList<ImageView>();
-    private static ImageView audioImageView;
-    private static ImageView micImageView;
-    private static ImageView refreshImageview;
-    private static boolean mic_muted = false;
-    private static boolean audio_muted = false;
+    private static final int ICON_SIZE_DP = 40;
+    private static final int[] PLAYER_ICONS = {
+        R.drawable.playericon_0, R.drawable.playericon_1, R.drawable.playericon_2,
+        R.drawable.playericon_3, R.drawable.playericon_4, R.drawable.playericon_5,
+        R.drawable.playericon_6, R.drawable.playericon_7, R.drawable.playericon_8,
+        R.drawable.playericon_9, R.drawable.playericon_10, R.drawable.playericon_11,
+        R.drawable.playericon_12, R.drawable.playericon_13, R.drawable.playericon_14,
+        R.drawable.playericon_15, R.drawable.playericon_16, R.drawable.playericon_17
+    };
+    private LinearLayout iconsContainerView;
+    private final List<ImageView> imageViews = new ArrayList<>();
+    private ImageView audioImageView;
+    private ImageView micImageView;
+    private Runnable permissionLost;
 
     enum OVERLAY_BUTTON {
         MICROPHONE,
@@ -43,232 +43,177 @@ public class OverlayService extends Service {
         REFRESH
     }
 
+    final class OverlayBinder extends Binder {
+        void render(OverlaySession session, Runnable onPermissionLost) {
+            permissionLost = onPermissionLost;
+            if (!Settings.canDrawOverlays(OverlayService.this)) {
+                onPermissionLost.run();
+                return;
+            }
+            if (iconsContainerView == null && !showWindow()) {
+                onPermissionLost.run();
+                return;
+            }
+            audioImageView.setImageResource(session.isAudioMuted() ? R.drawable.audio_off : R.drawable.audio_on);
+            micImageView.setImageResource(session.isMicMuted() ? R.drawable.mic_off : R.drawable.mic_on);
+            for (int color = 0; color < imageViews.size(); color++) {
+                imageViews.get(color).setVisibility(session.isTalking(color) ? View.VISIBLE : View.GONE);
+            }
+        }
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
-        return null;
+        return new OverlayBinder();
     }
 
-    public static void setVisible(int color, boolean visible) {
-        if (color >= 0 && color <= 17) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    if (color < imageViews.size())
-                        imageViews.get(color).setVisibility(visible ? View.VISIBLE : View.GONE);
-                }
-            });
-        }
+    private ImageView addImage(int resource) {
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(resource);
+        int pixels = Math.round(ICON_SIZE_DP * getResources().getDisplayMetrics().density);
+        iconsContainerView.addView(icon, new LinearLayout.LayoutParams(pixels, pixels));
+        return icon;
     }
 
-    public static void HideShow(boolean hide){
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (audioImageView != null && micImageView != null && refreshImageview != null) {
-                    audioImageView.setVisibility(hide ? View.GONE : View.VISIBLE);
-                    micImageView.setVisibility(hide ? View.GONE : View.VISIBLE);
-                    refreshImageview.setVisibility(hide ? View.GONE : View.VISIBLE);
-                }
+    private ImageView addButton(int image, int description, OVERLAY_BUTTON button) {
+        ImageView icon = addImage(image);
+        icon.setContentDescription(getString(description));
+        icon.setOnClickListener(view -> {
+            if (BetterCrewlinkNativeServicePlugin.bridgeP != null) {
+                BetterCrewlinkNativeServicePlugin.bridgeP.triggerWindowJSEvent("press_overlay", "{ 'action': '" + button + "' }");
             }
         });
-
+        return icon;
     }
 
-    public static void updateMuteIcons(boolean mic_muted, boolean audio_muted) {
-        OverlayService.mic_muted = mic_muted;
-        OverlayService.audio_muted = audio_muted;
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (audioImageView != null && micImageView != null) {
-                    audioImageView.setImageResource(audio_muted ? R.drawable.audio_off : R.drawable.audio_on);
-                    micImageView.setImageResource(mic_muted ? R.drawable.mic_off : R.drawable.mic_on);
-                }
-            }
-        });
-    }
-
-
-    ImageView addImage(int resId, boolean addToViewList) {
-        return addImage(resId, addToViewList, 40, 40);
-    }
-
-    ImageView addImage(int resId, boolean addToViewList, int width, int height) {
-        float density = Resources.getSystem().getDisplayMetrics().density;
-        int calcWidth = (int) (width * density);
-        int calcHeight = (int) (height * density);
-        LinearLayout row = iconsContainerView.findViewById(R.id.overlay_player_container);
-        ImageView img = new ImageView(this);
-        img.setImageResource(resId);
-        row.addView(img);
-        img.requestLayout();
-        ViewGroup.LayoutParams layoutParams = img.getLayoutParams();
-        layoutParams.width = calcWidth;
-        layoutParams.height = calcHeight;
-        if (addToViewList) {
-            imageViews.add(img);
-        }
-        return img;
-    }
-
-    public void pressOverlayButton(OVERLAY_BUTTON button) {
-        if (BetterCrewlinkNativeServicePlugin.bridgeP == null) {
-            return;
-        }
-        BetterCrewlinkNativeServicePlugin.bridgeP.triggerWindowJSEvent("press_overlay", "{ 'action': '" + button + "' }");
-    }
-
-    private void notifyOverlayPermissionMissing() {
-        if (BetterCrewlinkNativeServicePlugin.bridgeP == null) {
-            return;
-        }
-        BetterCrewlinkNativeServicePlugin.bridgeP.triggerWindowJSEvent("overlay_permission_missing", "{}");
-    }
-
-
-    @Override
-    public void onCreate() {
-        super.onCreate();
-
-        // The plugin checks this before starting the service, but the OS can also recreate a
-        // Service on its own (e.g. after the process was killed) without going through that
-        // check, and the permission can be revoked in Settings while the service is alive. Both
-        // leave onCreate() adding a window without the permission, which throws BadTokenException
-        // and crashes the whole process instead of just failing to show the overlay.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Log.w("OverlayService", "Missing draw-over-other-apps permission; not showing overlay");
-            notifyOverlayPermissionMissing();
-            stopSelf();
-            return;
-        }
-
-        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        iconsContainerView = LayoutInflater.from(this).inflate(R.layout.overlay_layout, null);
-        refreshImageview = addImage(R.drawable.refresh_button, false);
-        micImageView = addImage(mic_muted ? R.drawable.mic_off : R.drawable.mic_on, false);
-        audioImageView = addImage(audio_muted ? R.drawable.audio_off : R.drawable.audio_on, false);
-
-
-        // Among Us has 18 player colors (ids 0-17): the original 12 plus Maroon, Rose,
-        // Banana, Gray, Tan and Coral added later. A talking player whose color falls
-        // outside this range never gets an icon, so their overlay indicator silently
-        // never lights up - matches src/app/compontents/avatar/avatar.component.ts's
-        // own colorId >= 0 && colorId <= 17 range.
-        for (int i = 0; i < 18; i++) {
-            ImageView view = addImage(this.getResources().getIdentifier("playericon_" + i, "drawable", this.getPackageName()), true);
-            view.setVisibility(View.GONE);
-        }
-
+    private boolean showWindow() {
+        windowManager = getSystemService(WindowManager.class);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSPARENT);
-        Context context = this;
-
-
-        params.gravity = Gravity.TOP | Gravity.LEFT;
+        params.gravity = Gravity.TOP | Gravity.START;
         params.x = 0;
         params.y = 100;
 
-        AddTouchEventListner(context, iconsContainerView, params);
+        iconsContainerView = createRow(params);
+        addButton(R.drawable.refresh_button, R.string.bcl_refresh, OVERLAY_BUTTON.REFRESH);
+        micImageView = addButton(R.drawable.mic_on, R.string.bcl_microphone, OVERLAY_BUTTON.MICROPHONE);
+        audioImageView = addButton(R.drawable.audio_on, R.string.bcl_audio, OVERLAY_BUTTON.AUDIO);
+        for (int resource : PLAYER_ICONS) {
+            ImageView icon = addImage(resource);
+            icon.setVisibility(View.GONE);
+            imageViews.add(icon);
+        }
         try {
             windowManager.addView(iconsContainerView, params);
-        } catch (WindowManager.BadTokenException e) {
-            // Permission can still be revoked between the check above and this call.
-            Log.w("OverlayService", "Failed to add overlay window", e);
-            notifyOverlayPermissionMissing();
-            iconsContainerView = null;
-            stopSelf();
+            return true;
+        } catch (WindowManager.BadTokenException | SecurityException error) {
+            Log.w("OverlayService", "Unable to attach overlay", error);
+            clearViews();
+            return false;
         }
     }
 
+    private void updateWindow(WindowManager.LayoutParams params) {
+        if (iconsContainerView == null) return;
+        try {
+            windowManager.updateViewLayout(iconsContainerView, params);
+        } catch (WindowManager.BadTokenException | IllegalArgumentException | SecurityException error) {
+            Log.w("OverlayService", "Overlay window unavailable", error);
+            if (permissionLost != null) permissionLost.run();
+        }
+    }
 
-    public void AddTouchEventListner(Context context, View view, WindowManager.LayoutParams
-            params) {
-        iconsContainerView.setOnTouchListener(new View.OnTouchListener() {
-            private int initialX;
-            private int initialY;
-            private float initialTouchX;
-            private float initialTouchY;
-            private boolean side = false;
+    private LinearLayout createRow(WindowManager.LayoutParams params) {
+        int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        return new LinearLayout(this) {
+            private int startX;
+            private int startY;
+            private float downX;
+            private float downY;
+            private boolean dragging;
 
-            private GestureDetector gestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
-                @Override
-                public boolean onDoubleTap(MotionEvent e) {
-                    LinearLayout row = iconsContainerView.findViewById(R.id.overlay_player_container);
-
-                    if (!side) {
-                        row.setOrientation(LinearLayout.VERTICAL);
-                        side = true;
-                    } else {
-                        row.setOrientation(LinearLayout.HORIZONTAL);
-                        side = false;
-                    }
-                    params.x = 0;
-                    params.y = 0;
-                    windowManager.updateViewLayout(iconsContainerView, params);
-
-                    return super.onDoubleTap(e);
-                }
-            });
-            boolean clickingOnVolume = false;
-            boolean clickingOnMic = false;
-            boolean clickingOnRefresh = false;
+            private final GestureDetector gestures = new GestureDetector(OverlayService.this,
+                    new GestureDetector.SimpleOnGestureListener() {
+                        @Override
+                        public boolean onDoubleTap(MotionEvent event) {
+                            if (iconsContainerView == null) return false;
+                            boolean horizontal = iconsContainerView.getOrientation() == LinearLayout.HORIZONTAL;
+                            iconsContainerView.setOrientation(horizontal ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+                            params.x = 0;
+                            params.y = 0;
+                            updateWindow(params);
+                            return true;
+                        }
+                    });
 
             @Override
-            public boolean onTouch(View v, MotionEvent event) {
-//                Log.w("OOF", "volumeImageView x: " + volumeImageView.getX() + " y:" + volumeImageView.getY() + " w: " + volumeImageView.getWidth() + " h: " + volumeImageView.getHeight() + " --> " + event.getX() + " -- " + event.getY());
-
-                gestureDetector.onTouchEvent(event);
-                switch (event.getAction()) {
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                if (iconsContainerView == null) return false;
+                boolean handled = gestures.onTouchEvent(event);
+                switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        initialX = params.x;
-                        initialY = params.y;
-                        initialTouchX = event.getRawX();
-                        initialTouchY = event.getRawY();
-                        clickingOnVolume = event.getX() >= audioImageView.getX() && event.getX() <= audioImageView.getX() + audioImageView.getWidth() &&
-                                event.getY() >= audioImageView.getY() && event.getY() <= audioImageView.getY() + audioImageView.getHeight();
-                        clickingOnMic = event.getX() >= micImageView.getX() && event.getX() <= micImageView.getX() + micImageView.getWidth() &&
-                                event.getY() >= micImageView.getY() && event.getY() <= micImageView.getY() + micImageView.getHeight();
-                        clickingOnRefresh = event.getX() >= refreshImageview.getX() && event.getX() <= refreshImageview.getX() + refreshImageview.getWidth() &&
-                                event.getY() >= refreshImageview.getY() && event.getY() <= refreshImageview.getY() + refreshImageview.getHeight();
-
-                        return false;
-                    case MotionEvent.ACTION_UP:
-                        int movedPixels = Math.abs(initialX - params.x) + Math.abs(initialY - params.y);
-                        if (movedPixels > 10) {
-                            return false;
-                        }
-                        if (clickingOnMic) {
-                            pressOverlayButton(OVERLAY_BUTTON.MICROPHONE);
-                        }
-                        if (clickingOnVolume) {
-                            pressOverlayButton(OVERLAY_BUTTON.AUDIO);
-                        }
-                        if (clickingOnRefresh) {
-                            pressOverlayButton(OVERLAY_BUTTON.REFRESH);
-                        }
-                        return false;
+                        startX = params.x;
+                        startY = params.y;
+                        downX = event.getRawX();
+                        downY = event.getRawY();
+                        dragging = handled;
+                        break;
                     case MotionEvent.ACTION_MOVE:
-                        params.x = initialX + (int) (event.getRawX() - initialTouchX);
-                        params.y = initialY + (int) (event.getRawY() - initialTouchY);
-                        windowManager.updateViewLayout(iconsContainerView, params);
-                        return false;
+                        int dx = Math.round(event.getRawX() - downX);
+                        int dy = Math.round(event.getRawY() - downY);
+                        if (!dragging && Math.abs(dx) + Math.abs(dy) <= touchSlop) break;
+                        if (!dragging) {
+                            MotionEvent cancel = MotionEvent.obtain(event);
+                            cancel.setAction(MotionEvent.ACTION_CANCEL);
+                            super.dispatchTouchEvent(cancel);
+                            cancel.recycle();
+                            dragging = true;
+                        }
+                        boolean rtl = iconsContainerView.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+                        params.x = startX + (rtl ? -dx : dx);
+                        params.y = startY + dy;
+                        updateWindow(params);
+                        break;
                 }
-                return false;
+                if (!dragging) super.dispatchTouchEvent(event);
+                return true;
             }
-        });
+        };
+    }
+
+    private void clearViews() {
+        iconsContainerView = null;
+        imageViews.clear();
+        audioImageView = null;
+        micImageView = null;
+        windowManager = null;
+    }
+
+    private void removeWindow() {
+        permissionLost = null;
+        if (iconsContainerView == null) return;
+        try {
+            windowManager.removeView(iconsContainerView);
+        } catch (IllegalArgumentException | SecurityException error) {
+            Log.w("OverlayService", "Unable to remove overlay", error);
+        } finally {
+            clearViews();
+        }
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        removeWindow();
+        return false;
     }
 
     @Override
     public void onDestroy() {
+        removeWindow();
         super.onDestroy();
-        if (iconsContainerView != null) windowManager.removeView(iconsContainerView);
-    }
-
-    private static void runOnUiThread(Runnable action) {
-        new Handler(Looper.getMainLooper()).post(action);
     }
 }
