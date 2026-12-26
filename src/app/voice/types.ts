@@ -1,12 +1,14 @@
 import { ILobbySettings } from '../common/ISettings';
+import { defaultVoiceRules } from '../common/voiceRules';
 
-// --- verbatim from bettercrewlink (desktop) v3.2.1 src/renderer/voice/types.ts ---
 export interface PeerAudioNodes {
 	stream: MediaStream;
 	dummyAudioElement: HTMLAudioElement;
 	gain: GainNode;
+	targetGain: number;
+	positionX: number;
+	positionY: number;
 	pan: PannerNode;
-	reverb: ConvolverNode;
 	muffle: BiquadFilterNode;
 	source: MediaStreamAudioSourceNode;
 	reverbConnected: boolean;
@@ -14,6 +16,7 @@ export interface PeerAudioNodes {
 }
 
 export const defaultLobbySettings: ILobbySettings = {
+	...defaultVoiceRules,
 	maxDistance: 5.32,
 	haunting: false,
 	hearImpostorsInVents: false,
@@ -24,8 +27,14 @@ export const defaultLobbySettings: ILobbySettings = {
 	deadOnly: false,
 	hearThroughCameras: false,
 	wallsBlockAudio: false,
+	muffleClosedDoors: false,
+	globalGhostVoice: false,
+	externalVoiceChat: false,
 	meetingGhostOnly: false,
+	ghostsCanTalkIngame: false,
+	gracePeriod: 0,
 	visionHearing: false,
+	visionMultiplier: 0,
 	publicLobby_on: false,
 	publicLobby_title: '',
 	publicLobby_language: 'en',
@@ -51,4 +60,3 @@ export const DEFAULT_ICE_CONFIG_TURN: RTCConfiguration = {
 		},
 	],
 };
-// --- end verbatim block ---

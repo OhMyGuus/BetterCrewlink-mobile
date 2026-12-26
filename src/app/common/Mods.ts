@@ -4,6 +4,8 @@ export type ModsType =
 	| 'TOWN_OF_US_MIRA'
 	| 'TOWN_OF_US'
 	| 'THE_OTHER_ROLES'
+	| 'SUBMERGED'
+	| 'EHR'
 	| 'LAS_MONJAS'
 	| 'OTHER';
 
