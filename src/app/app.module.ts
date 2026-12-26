@@ -1,11 +1,57 @@
 import { NgModule } from '@angular/core';
 import { BrowserModule } from '@angular/platform-browser';
 import { RouteReuseStrategy } from '@angular/router';
-import { IonicModule, IonicRouteStrategy } from '@ionic/angular';
+import {
+	IonicRouteStrategy, provideIonicAngular, Platform,
+	IonApp,
+	IonButton,
+	IonButtons,
+	IonCheckbox,
+	IonCol,
+	IonContent,
+	IonFooter,
+	IonGrid,
+	IonHeader,
+	IonIcon,
+	IonInput,
+	IonItem,
+	IonLabel,
+	IonList,
+	IonListHeader,
+	IonMenu,
+	IonMenuButton,
+	IonMenuToggle,
+	IonRange,
+	IonRouterOutlet,
+	IonRow,
+	IonSelect,
+	IonSelectOption,
+	IonSpinner,
+	IonTitle,
+	IonToolbar,
+	IonRouterLink,
+} from '@ionic/angular';
+import { addIcons } from 'ionicons';
+import {
+	homeOutline,
+	homeSharp,
+	optionsOutline,
+	optionsSharp,
+	settingsOutline,
+	settingsSharp,
+	volumeHighOutline,
+	volumeHighSharp,
+	volumeMuteOutline,
+	volumeMediumOutline,
+	micCircleOutline,
+	micOffCircleOutline,
+	refreshOutline,
+	closeCircleOutline,
+	radioOutline,
+} from 'ionicons/icons';
 import { AppComponent } from './app.component';
 import { AppRoutingModule } from './app-routing.module';
 import { IonicStorageModule } from '@ionic/storage-angular';
-import { Platform } from '@ionic/angular';
 import { ServiceWorkerModule } from '@angular/service-worker';
 import { environment } from '../environments/environment';
 import { SettingsComponent } from './pages/settings/settings.component';
@@ -31,13 +77,40 @@ import { BackgroundMode } from '@awesome-cordova-plugins/background-mode/ngx';
 	],
 	imports: [
 		BrowserModule,
-		IonicModule.forRoot(),
+		IonApp,
+		IonButton,
+		IonButtons,
+		IonCheckbox,
+		IonCol,
+		IonContent,
+		IonFooter,
+		IonGrid,
+		IonHeader,
+		IonIcon,
+		IonInput,
+		IonItem,
+		IonLabel,
+		IonList,
+		IonListHeader,
+		IonMenu,
+		IonMenuButton,
+		IonMenuToggle,
+		IonRange,
+		IonRouterOutlet,
+		IonRow,
+		IonSelect,
+		IonSelectOption,
+		IonSpinner,
+		IonTitle,
+		IonToolbar,
+		IonRouterLink,
 		AppRoutingModule,
 		IonicStorageModule.forRoot(),
 		ServiceWorkerModule.register('ngsw-worker.js', { enabled: environment.production }),
 		FormsModule,
 	],
 	providers: [
+		provideIonicAngular(),
 		BackgroundMode,
 		AndroidPermissions,
 		{ provide: RouteReuseStrategy, useClass: IonicRouteStrategy },
@@ -45,4 +118,24 @@ import { BackgroundMode } from '@awesome-cordova-plugins/background-mode/ngx';
 	],
 	bootstrap: [AppComponent],
 })
-export class AppModule {}
+export class AppModule {
+	constructor() {
+		addIcons({
+			homeOutline,
+			homeSharp,
+			optionsOutline,
+			optionsSharp,
+			settingsOutline,
+			settingsSharp,
+			volumeHighOutline,
+			volumeHighSharp,
+			volumeMuteOutline,
+			volumeMediumOutline,
+			micCircleOutline,
+			micOffCircleOutline,
+			refreshOutline,
+			closeCircleOutline,
+			radioOutline,
+		});
+	}
+}
